@@ -1,0 +1,14 @@
+root = Stack([header, filters, summary, table, closeForm])
+header = CardHeader("Ticket dashboard", "Live data from tools: change a filter in Notion and the table reloads")
+$team = "all"
+$status = "open"
+filters = Stack([teamPick, statusPick], "row")
+teamPick = FormControl("Team", RadioGroup("team", [RadioItem("All", "", "all"), RadioItem("Web", "", "web"), RadioItem("Mobile", "", "mobile")], "all", null, $team))
+statusPick = FormControl("Status", RadioGroup("status", [RadioItem("Open", "", "open"), RadioItem("Closed", "", "closed"), RadioItem("All", "", "all")], "open", null, $status))
+data = Query("list_tickets", {team: $team, status: $status}, {rows: [], count: 0})
+summary = TextContent("**" + data.count + "** tickets match")
+table = Table([Col("#", data.rows.id), Col("Title", data.rows.title), Col("Team", data.rows.team), Col("Priority", data.rows.priority)])
+$ticket = ""
+closeForm = Form("close", Buttons([closeBtn]), [FormControl("Ticket number", Input("ticket", "e.g. 1", "number", {required: true}, $ticket))])
+closeIt = Mutation("close_ticket", {id: $ticket})
+closeBtn = Button("Close ticket", Action([@Run(closeIt), @Run(data), @Reset($ticket)]), "primary")

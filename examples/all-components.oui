@@ -1,0 +1,54 @@
+root = Stack([title, layoutSection, contentSection, tableSection, chartSection, formSection, dataSection, cardSection, modalSection])
+title = CardHeader("Every standard component", "All 82 components of the OpenUI standard library, as Notion blocks")
+
+layoutSection = Card([InlineHeader("Layout", "Stack, Tabs, Accordion, Steps, Carousel, Separator"), row, tabs, acc, steps, carousel, Separator()])
+row = Stack([TextContent("Left column"), TextContent("Right column")], "row")
+tabs = Tabs([TabItem("a", "First tab", [TextContent("Tab one")]), TabItem("b", "Second tab", [TextContent("Tab two")])])
+acc = Accordion([AccordionItem("x", "Open me", [TextContent("Hidden text")])])
+steps = Steps([StepsItem("Plan", "Write it down"), StepsItem("Build", "Ship it")])
+carousel = Carousel([[TextContent("Slide 1")], [TextContent("Slide 2")]], "card")
+
+contentSection = Card([InlineHeader("Content"), TextContent("Plain **bold** and _italic_ text with `code`."), md, Callout("success", "Saved", "Everything worked."), TextCallout("warning", "Heads up", "This is a text callout."), Image("A placeholder photo", "https://picsum.photos/seed/openui/640/320"), ImageBlock("https://picsum.photos/seed/notion/640/240", "Banner"), ImageGallery([{src: "https://picsum.photos/seed/a/300/200", alt: "A"}, {src: "https://picsum.photos/seed/b/300/200", alt: "B", details: "Second"}]), CodeBlock("ts", "const answer: number = 42")])
+md = MarkDownRenderer("## Markdown\nhttps://www.openui.com/docs\n\n- one\n- two\n  - nested\n1. first\n> a quote\n\n| a | b |\n|---|---|\n| 1 | 2 |")
+
+tableSection = Card([InlineHeader("Tables"), Table([Col("Name", ["Ada", "Linus"]), Col("Score", [97, 88], "number"), Col("Tag", [Tag("top", null, "sm", "success"), Tag("ok", null, "sm", "info")])]), editable])
+editable = EditableTable("scores", [{type: "text", key: "name", header: "Name"}, {type: "number", key: "score", header: "Score"}], [{id: "r1", values: ["Ada", 97]}, {id: "r2", values: ["Linus", 88]}])
+
+chartSection = Card([InlineHeader("Charts"), bar, line, area, radar, hbar, pie, radial, stacked, scatter])
+labels = ["Q1", "Q2", "Q3", "Q4"]
+bar = BarChart(labels, [Series("2025", [10, 14, 12, 18]), Series("2026", [12, 17, 15, 22])], "stacked")
+line = LineChart(labels, [Series("Users", [100, 160, 140, 220])], "natural")
+area = AreaChart(labels, [Series("Revenue", [5, 9, 7, 12])])
+radar = RadarChart(["Speed", "Cost", "Quality", "Scope"], [Series("Plan A", [8, 5, 7, 6]), Series("Plan B", [6, 8, 5, 7])])
+hbar = HorizontalBarChart(["Notion", "Slack", "Email"], [Series("Answers", [42, 30, 12])])
+pie = PieChart(["Docs", "Code", "Design"], [5, 3, 2], "donut")
+radial = RadialChart(["Done", "Doing"], [70, 30])
+stacked = SingleStackedBarChart(["Used", "Free"], [64, 36])
+scatter = ScatterChart([ScatterSeries("Runs", [Point(1, 2), Point(2, 3.5), Point(3, 3), Point(4, 5, 2)])], "Day", "Score")
+
+formSection = Card([InlineHeader("Forms"), form])
+form = Form("profile", Buttons([save, IconButton("Star", Icon("star"), @ToAssistant("Starred"))], "row"), [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11])
+f1 = FormControl("Name", Input("name", "Your name", "text", {required: true}), "As on your badge")
+f2 = FormControl("About", TextArea("about", "A few words", 3))
+f3 = FormControl("Team", Select("team", [SelectItem("eng", "Engineering"), SelectItem("design", "Design")], "Pick a team"))
+f4 = FormControl("Start", DatePicker("start", "single"))
+f5 = FormControl("Hours", Slider("hours", "discrete", 0, 40, 5, [20]))
+f6 = FormControl("Perks", CheckBoxGroup("perks", [CheckBoxItem("Laptop", "A new one", "laptop", true), CheckBoxItem("Desk", "Standing", "desk")]))
+f7 = FormControl("Shift", RadioGroup("shift", [RadioItem("Day", "9 to 5", "day"), RadioItem("Night", "10 to 6", "night")], "day"))
+f8 = FormControl("Alerts", SwitchGroup("alerts", [SwitchItem("Email", "Daily digest", "email", true), SwitchItem("SMS", "Only urgent", "sms")]))
+f9 = FormControl("Topics", Chips("topics", "multiple", [ChipItem("ai", "AI", Icon("sparkles")), ChipItem("web", "Web")]))
+f10 = FormControl("Plan", OptionCards("plan", "single", [OptionCard("free", "Free", "For trying it", Icon("star")), OptionCard("pro", "Pro", "For teams")], null, "free"))
+f11 = Label("Labels work too")
+save = Button("Save profile", @ToAssistant("Save my profile"), "primary")
+
+dataSection = Card([InlineHeader("Data display"), TagBlock(["notion", "openui", "live"]), EntityList([{left: "Owner", right: "Ada"}, {left: "Blocks", right: "312", rightVariant: "number"}], "default", {left: "Field", right: "Value"}), ListBlock([ListItem("First item", "With a subtitle"), ListItem("Second item", "With an action", null, "Open", @ToAssistant("Open item 2"))])])
+
+cardSection = Card([InlineHeader("Card blocks"), snippet, overview, context, composite, visual])
+snippet = SnippetCardBlock([SnippetCardItem("s1", IconText(Icon("clock"), "neutral", "md", "Response time", "p95"), BoldText("number", "120 ms")), SnippetCardItem("s2", IconText(Icon("users"), "neutral", "md", "Users"), Text("number", "1,284"))])
+overview = OverviewCardBlock([OverviewCardItem("o1", Text("text", "Revenue"), MetricIndicatorInline("$48K", "vs last month", {direction: "up", value: 12})), OverviewCardItem("o2", Text("text", "Churn"), MetricIndicatorInline("2.1%", "vs last month", {direction: "down", value: 3}))])
+context = ContextCardBlock([ContextCardItem("c1", "Summary", "Most answers land in Notion."), ContextCardItem("c2", Tag("Risk", null, "sm", "warning"), "Rate limits need a queue.", "gray")])
+composite = CompositeCardBlock([CompositeCardItem("p1", ImageText("https://picsum.photos/seed/p1/80/80", "Pro", "Pro plan", "For teams"), [Text("text", "Everything in Free"), MetricIndicatorInline("99.9%", "uptime")], {price: MetricIndicatorWithStrikethrough("$8", "per seat", "$12"), button: Button("Choose Pro", @ToAssistant("Choose Pro"))}), CompositeCardItem("p2", ImageTextLarge("https://picsum.photos/seed/p2/320/160", "Team", "Team plan"), [BoldText("text", "Shared spaces")])])
+visual = VisualCardBlock([VisualCardItem(BoldText("text", "Lisbon"), "v1", "https://picsum.photos/seed/lisbon/300/200", Tag("Trip", null, "sm", "info")), VisualCardItem(BoldText("text", "Kyoto"), "v2", "https://picsum.photos/seed/kyoto/300/200")])
+
+$showModal = true
+modalSection = Card([InlineHeader("Modal"), Modal("A modal", $showModal, [TextContent("Tick Close to hide me.")])])
