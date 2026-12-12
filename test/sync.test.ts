@@ -1,0 +1,120 @@
+// BlockSync against the strict mock: order, in-place updates, coalescing, deletes.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { BlockSync } from "../src/notion/sync.js";
+import { text } from "../src/notion/rich-text.js";
+import { callout, columns, divider, heading, paragraph, todo, toggle, type VBlock } from "../src/render/vblock.js";
+import { tableBlock } from "../src/render/markdown.js";
+import { mockNotion, outline, type MockHandle } from "./helpers.js";
+
+let notion: MockHandle;
+beforeAll(async () => (notion = await mockNotion()));
+afterAll(() => notion.close());
+
+async function fresh() {
+  const page = await notion.api.createPage(notion.root, "sync");
+  const errors: string[] = [];
+  const sync = new BlockSync({ api: notion.api, rootId: page, onError: (e, c) => errors.push(`${c}: ${(e as Error).message}`) });
+  const view = () => outline(notion.mock.tree(page));
+  const ids = () => (notion.mock.tree(page) as any).children.map((b: any) => b.id);
+  return { sync, page, errors, view, ids };
+}
+
+const p = (key: string, s: string) => paragraph(key, text(s));
+
+describe("BlockSync", () => {
+  it("writes blocks in order and in few requests", async () => {
+    const { sync, view, errors } = await fresh();
+    const before = notion.mock.stats.requests;
+    sync.reconcile([heading("h", 2, text("Title")), p("a", "one"), todo("t", text("task"), false), divider("d"), toggle("tg", text("more"), [p("tg/x", "inside")])]);
+    await sync.idle();
+    expect(view()).toEqual(["heading_2: Title", "paragraph: one", "to_do [ ]: task", "divider", "toggle: more", "  paragraph: inside"]);
+    expect(notion.mock.stats.requests - before).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
+  it("updates blocks in place and keeps their ids", async () => {
+    const { sync, view, ids } = await fresh();
+    sync.reconcile([p("a", "one"), p("b", "two")]);
+    await sync.idle();
+    const first = ids();
+    sync.reconcile([p("a", "one!"), p("b", "two")]);
+    await sync.idle();
+    expect(view()).toEqual(["paragraph: one!", "paragraph: two"]);
+    expect(ids()).toEqual(first);
+    expect(sync.stats.updates).toBe(1);
+  });
+
+  it("coalesces many quick changes into a few writes", async () => {
+    const { sync, view } = await fresh();
+    sync.reconcile([p("a", "v0")]);
+    for (let i = 1; i <= 30; i++) sync.reconcile([p("a", `v${i}`)]);
+    await sync.idle();
+    expect(view()).toEqual(["paragraph: v30"]);
+    expect(sync.stats.creates + sync.stats.updates).toBeLessThanOrEqual(2);
+  });
+
+  it("inserts in the middle and at the start", async () => {
+    const { sync, view } = await fresh();
+    sync.reconcile([p("b", "B"), p("d", "D")]);
+    await sync.idle();
+    sync.reconcile([p("a", "A"), p("b", "B"), p("c", "C"), p("d", "D"), p("e", "E")]);
+    await sync.idle();
+    expect(view()).toEqual(["paragraph: A", "paragraph: B", "paragraph: C", "paragraph: D", "paragraph: E"]);
+  });
+
+  it("replaces a block whose type changed and deletes removed ones", async () => {
+    const { sync, view } = await fresh();
+    sync.reconcile([p("a", "A"), p("b", "B"), p("c", "C")]);
+    await sync.idle();
+    sync.reconcile([heading("a", 1, text("A")), p("c", "C")]);
+    await sync.idle();
+    expect(view()).toEqual(["heading_1: A", "paragraph: C"]);
+  });
+
+  it("creates tables and column lists with the children Notion requires", async () => {
+    const { sync, view, errors } = await fresh();
+    const table = tableBlock("t", [[text("h1"), text("h2")], [text("1"), text("2")]], true);
+    sync.reconcile([...columns("cols", [[p("c1", "left"), callout("co", text("note"), "💡", "gray_background", [p("co/x", "deep")])], [p("c2", "right")]]), table]);
+    await sync.idle();
+    expect(errors).toEqual([]);
+    expect(view()).toEqual([
+      "column_list",
+      "  column",
+      "    paragraph: left",
+      "    callout: note",
+      "      paragraph: deep",
+      "  column",
+      "    paragraph: right",
+      "table",
+      "  table_row h1 | h2",
+      "  table_row 1 | 2",
+    ]);
+    // A table that gets wider must be created again (table_width cannot change)
+    sync.reconcile([...columns("cols", [[p("c1", "left")], [p("c2", "right")]]), tableBlock("t", [[text("h1"), text("h2"), text("h3")]], true)]);
+    await sync.idle();
+    expect(errors).toEqual([]);
+    expect(view().slice(-2)).toEqual(["table", "  table_row h1 | h2 | h3"]);
+  });
+
+  it("splits more than 100 blocks across requests", async () => {
+    const { sync, view } = await fresh();
+    const many: VBlock[] = Array.from({ length: 230 }, (_, i) => p(`p${i}`, `#${i}`));
+    sync.reconcile(many);
+    await sync.idle();
+    const v = view();
+    expect(v).toHaveLength(230);
+    expect(v[229]).toBe("paragraph: #229");
+  });
+
+  it("survives a block the user deleted in Notion", async () => {
+    const { sync, view, ids, errors } = await fresh();
+    sync.reconcile([p("a", "A"), p("b", "B")]);
+    await sync.idle();
+    await notion.api.remove(ids()[0]);
+    sync.reconcile([p("a", "A2"), p("b", "B2")]);
+    await sync.idle();
+    expect(view()).toContain("paragraph: B2");
+    expect(view()).toEqual(["paragraph: A2", "paragraph: B2"]);
+    expect(errors).toEqual([]);
+  });
+});
