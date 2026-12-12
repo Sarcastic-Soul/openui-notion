@@ -61,6 +61,8 @@ export interface BlockSyncOptions {
 
 /** Fields Notion does not accept in an update for a block type. */
 const NOT_UPDATABLE: Partial<Record<BlockType, string[]>> = {
+  // Updating an image takes caption plus external or file_upload, without `type`
+  image: ["type"],
   table: ["table_width"],
   heading_1: ["is_toggleable"],
   heading_2: ["is_toggleable"],
@@ -232,16 +234,30 @@ export class BlockSync {
     const sent = batch.slice(0, payload.length);
     const results = await this.options.api.append(parentId, payload, position);
     this.stats.creates += 1;
-    // Notion returns the created blocks in request order; anything else means ids can't be trusted
-    const mismatch = results.length !== sent.length ? `${results.length} blocks for ${sent.length} sent` : sent.findIndex((n, i) => results[i]?.type !== n.type);
-    if (mismatch !== -1) {
-      const why = typeof mismatch === "string" ? mismatch : `block ${mismatch} is ${results[mismatch]?.type}, expected ${sent[mismatch].type}`;
-      throw new Error(`Append under ${parentId} returned unexpected results (${why}); block ids not assigned.`);
-    }
-    sent.forEach((node, i) => this.setId(node, results[i].id));
+    // Notion returns the created blocks in request order. If the results don't match the request
+    // (count or types), ids by position can't be trusted: read the parent and match again
+    const matches = results.length === sent.length && sent.every((n, i) => results[i]?.type === n.type);
+    if (matches) sent.forEach((node, i) => this.setId(node, results[i].id));
+    else await this.recoverIds(parent, parentId, sent);
     // Too deep or too many for this request: they follow, right away, in order
     const rest = batch.slice(payload.length);
     this.queue.unshift(...[...leftovers, ...rest].map((node) => ({ kind: "create" as const, node })));
+  }
+
+  /**
+   * After an append whose results didn't line up: match the sent blocks to the parent's real
+   * children by order and type. Anything that didn't arrive is queued to be written again.
+   */
+  private async recoverIds(parent: Node, parentId: string, sent: Node[]) {
+    await this.readChildren(parent, parentId);
+    const missing = sent.filter((n) => !n.id);
+    const reset = (n: Node) => {
+      n.state = "pending";
+      n.id = undefined;
+      n.children.forEach(reset);
+    };
+    missing.forEach(reset);
+    this.queue.unshift(...missing.map((node) => ({ kind: "create" as const, node })));
   }
 
   /** The block as Notion's append endpoint takes it; marks what it includes as live. */
@@ -508,9 +524,13 @@ export function withoutPlaceholder(richText: unknown, placeholder: string): stri
   // Runs the renderer wrote (gray italic, exactly the placeholder) are dropped
   const kept = items.filter((r) => !(r.annotations?.italic && r.annotations?.color === "gray" && r.plain_text === placeholder));
   let typed = plainText(kept);
-  // Typed into the placeholder run itself: the run now holds placeholder + typed text
-  if (typed.startsWith(placeholder)) typed = typed.slice(placeholder.length);
-  else if (typed.endsWith(placeholder)) typed = typed.slice(0, -placeholder.length);
+  // Typed into the placeholder run itself (before, after or in the middle of it): the text is
+  // the placeholder with one stretch inserted. Keep only that stretch.
+  let pre = 0;
+  while (pre < placeholder.length && typed[pre] === placeholder[pre]) pre++;
+  let suf = 0;
+  while (suf < placeholder.length - pre && typed[typed.length - 1 - suf] === placeholder[placeholder.length - 1 - suf]) suf++;
+  if (pre + suf === placeholder.length && typed.length >= placeholder.length) typed = typed.slice(pre, typed.length - suf);
   return typed.trim() === "" ? "" : typed;
 }
 

@@ -1,6 +1,6 @@
 // BlockSync against the strict mock: order, in-place updates, coalescing, deletes.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BlockSync } from "../src/notion/sync.js";
+import { BlockSync, withoutPlaceholder } from "../src/notion/sync.js";
 import { ClientApi } from "../src/notion/api.js";
 import { text } from "../src/notion/rich-text.js";
 import { callout, columns, divider, heading, paragraph, todo, toggle, type VBlock } from "../src/render/vblock.js";
@@ -143,14 +143,50 @@ describe("Notion-Version", () => {
 });
 
 describe("append results", () => {
-  it("fails loudly when Notion returns blocks that don't match the request", async () => {
+  it("re-reads the parent when Notion's results don't match the request", async () => {
     const page = await notion.api.createPage(notion.root, "bad results");
     const errors: string[] = [];
     const liar = Object.create(notion.api) as typeof notion.api;
+    // Both blocks are created, but the response leaves the first one out
     liar.append = async (parent, children, position) => (await notion.api.append(parent, children, position)).slice(1);
     const sync = new BlockSync({ api: liar, rootId: page, onError: (e) => errors.push((e as Error).message) });
     sync.reconcile([p("a", "A"), p("b", "B")]);
     await sync.idle();
-    expect(errors.join()).toMatch(/1 blocks for 2 sent/);
+    sync.reconcile([p("a", "A2"), p("b", "B2")]);
+    await sync.idle();
+    expect(errors).toEqual([]);
+    expect(outline(notion.mock.tree(page))).toEqual(["paragraph: A2", "paragraph: B2"]);
+  });
+
+  it("writes again what an append didn't create", async () => {
+    const page = await notion.api.createPage(notion.root, "short append");
+    const errors: string[] = [];
+    let first = true;
+    const lossy = Object.create(notion.api) as typeof notion.api;
+    // The first request only creates its first block (and says so)
+    lossy.append = async (parent, children, position) => {
+      const kept = first ? children.slice(0, 1) : children;
+      first = false;
+      return notion.api.append(parent, kept, position);
+    };
+    const sync = new BlockSync({ api: lossy, rootId: page, onError: (e) => errors.push((e as Error).message) });
+    sync.reconcile([p("a", "A"), p("b", "B"), p("c", "C")]);
+    await sync.idle();
+    expect(errors).toEqual([]);
+    expect(outline(notion.mock.tree(page))).toEqual(["paragraph: A", "paragraph: B", "paragraph: C"]);
+  });
+});
+
+describe("withoutPlaceholder", () => {
+  const gray = (s: string) => ({ plain_text: s, annotations: { italic: true, color: "gray" } });
+  const plain = (s: string) => ({ plain_text: s, annotations: {} });
+  it("keeps what was typed before, after, inside or instead of the placeholder", () => {
+    expect(withoutPlaceholder([gray("Your name")], "Your name")).toBe("");
+    expect(withoutPlaceholder([gray("Your nameAda")], "Your name")).toBe("Ada");
+    expect(withoutPlaceholder([gray("AdaYour name")], "Your name")).toBe("Ada");
+    expect(withoutPlaceholder([gray("Your Ada name")], "Your name")).toBe("Ada ");
+    expect(withoutPlaceholder([gray("Your name"), plain("Grace")], "Your name")).toBe("Grace");
+    expect(withoutPlaceholder([plain("Grace Hopper")], "Your name")).toBe("Grace Hopper");
+    expect(withoutPlaceholder([plain("Your")], "Your name")).toBe("Your");
   });
 });

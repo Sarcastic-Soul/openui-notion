@@ -497,7 +497,8 @@ export class MockNotion {
     if (body.type !== undefined && body.type !== b.type) throw invalid(`body.type ${body.type} does not match the block type ${b.type}.`);
     const c = body[b.type];
     if (!c || typeof c !== "object") throw invalid(`body.${b.type} should be defined.`);
-    const allowed = SCHEMA[b.type]?.keys.filter((k) => k !== "children" && k !== "table_width") ?? [];
+    // An image update takes caption, external or file_upload; the `type` key is for creating
+    const allowed = b.type === "image" ? ["caption", "external", "file_upload"] : (SCHEMA[b.type]?.keys.filter((k) => k !== "children" && k !== "table_width") ?? []);
     if (b.type === "table" && "table_width" in c) throw invalid("body.table.table_width can't be changed after the table is created.");
     onlyKeys(c, allowed, `body.${b.type}`);
     this.validateContent(b.type, c, `body.${b.type}`, false);
@@ -508,7 +509,7 @@ export class MockNotion {
     if (b.type === "image" && (c.external || c.file_upload)) {
       delete b.content.external;
       delete b.content.file_upload;
-      c.type = c.type ?? (c.external ? "external" : "file_upload");
+      c.type = c.external ? "external" : "file_upload";
     }
     Object.assign(b.content, c);
     b.last_edited_time = now();

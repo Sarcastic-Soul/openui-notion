@@ -83,6 +83,21 @@ describe("streaming into Notion", () => {
     ]);
   });
 
+  it("never writes a block as one type and then replaces it while streaming", async () => {
+    for (const name of ["all-components.oui", "launch-plan.oui", "team-dashboard.oui", "live-standup.oui"]) {
+      const { renderer, writeErrors } = await setup(null);
+      let acc = "";
+      for (const chunk of chunkText(example(name), 24)) {
+        renderer.update((acc += chunk), true);
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      renderer.update(acc, false);
+      await renderer.idle();
+      expect(writeErrors, name).toEqual([]);
+      expect(renderer.sync.stats.deletes, name).toBe(0);
+    }
+  });
+
   it("recovers from 429s when the client is faster than the server allows", async () => {
     const notion = await mockNotion({ perSecond: 2, perMinute: 1000 });
     cleanup.push(() => notion.close());
@@ -110,6 +125,21 @@ describe("streaming into Notion", () => {
     expect(notion.mock.stats.byRoute["POST /v1/file_uploads"]).toBe(1);
     const bytes = await fetch(image.image.file.url).then((r) => r.arrayBuffer());
     expect([...new Uint8Array(bytes).slice(1, 4)]).toEqual([0x50, 0x4e, 0x47]);
+  });
+
+  it("re-uploads a chart whose data changed and updates the same image block", async () => {
+    const program = `$n = [5]
+root = Stack([s, c])
+s = Slider("n", "discrete", 0, 10, 1, [5], "N", null, $n)
+c = BarChart(["a", "b"], [Series("x", [@First($n), 3])])`;
+    const { tree, edit, notion, writeErrors } = await setup(program);
+    const image = () => allBlocks(tree()).find((b: any) => b.type === "image");
+    const first = image();
+    await edit({ blockId: findBlock(tree(), "callout", "N").id, text: "N: 8" });
+    expect(writeErrors).toEqual([]);
+    expect(image().id).toBe(first.id);
+    expect(image().image.file.url).not.toBe(first.image.file.url);
+    expect(notion.mock.stats.byRoute["POST /v1/file_uploads"]).toBe(2);
   });
 
   it("renders all 82 standard components without a Notion error", async () => {
@@ -260,8 +290,29 @@ describe("edit mode: patching the page in place", () => {
     expect(added).toEqual(["paragraph:Signed up. We'll write to you before your start date."]);
     expect(kept.length).toBe(before.size - 8);
     expect(findBlock(tree(), "callout", "beta list").id).toBe([...before].find(([, t]) => t.startsWith("callout:How to use"))![0]);
-    expect(notion.mock.stats.requests - requests).toBeLessThanOrEqual(12);
+    // 11 for the patch itself, plus writing and removing the "Updating…" hint
+    expect(notion.mock.stats.requests - requests).toBeLessThanOrEqual(13);
     expect(allText(tree())).not.toContain("Join the beta");
+  });
+
+  it("shows an Updating hint while the patch streams, then removes it", async () => {
+    const { tree, renderer } = await setup(example("launch-plan.oui"));
+    let seen: string[] = [];
+    const slow = async function* () {
+      for (const chunk of chunkText(example("launch-plan.patch.oui"), 60)) {
+        await new Promise((r) => setTimeout(r, 30));
+        if (!seen.length) {
+          await renderer.idle();
+          seen = outline(tree()).slice(0, 2);
+        }
+        yield chunk;
+      }
+    };
+    await renderer.streamPatch(slow());
+    await renderer.idle();
+    expect(seen[0]).toBe("callout: Updating this page…");
+    expect(outline(tree())[0]).toBe("heading_2: Launch plan: OpenUI for Notion");
+    expect(allText(tree())).not.toContain("Updating this page");
   });
 
   it("keeps state across a patch", async () => {

@@ -203,10 +203,14 @@ async function main() {
     if (last) last.content = renderer.program ?? last.content;
     messages.push({ role: "user", content: user });
     log("The model is writing an edit…");
-    const patch = await modelText(messages, a);
-    messages.push({ role: "assistant", content: patch });
     const before = api.fetch.stats.requests;
-    renderer.applyPatch(patch);
+    let patch = "";
+    await renderer.streamPatch(
+      (async function* () {
+        for await (const delta of modelStream(messages, a)) yield ((patch += delta), delta);
+      })(),
+    );
+    messages.push({ role: "assistant", content: patch });
     await renderer.idle();
     log(`Patched the page in place: ${api.fetch.stats.requests - before} Notion requests.`);
   }
@@ -271,19 +275,16 @@ async function streamAnswer(renderer: NotionRenderer, messages: ChatMessage[], a
   return text;
 }
 
-/** The model's whole answer as text (for patches, which are merged once complete). */
-async function modelText(messages: ChatMessage[], a: Record<string, unknown>): Promise<string> {
+/** The model's answer, chunk by chunk (for patches, which are merged once complete). */
+async function* modelStream(messages: ChatMessage[], a: Record<string, unknown>): AsyncGenerator<string> {
   const apiKey = process.env.THESYS_API_KEY;
   if (!apiKey) fail("THESYS_API_KEY is not set (needed for --prompt).");
-  let text = "";
   try {
-    for await (const delta of streamCompletion({ apiKey: apiKey!, baseUrl: a["gateway-url"] as string | undefined, model: a.model as string | undefined, messages }))
-      text += delta;
+    yield* streamCompletion({ apiKey: apiKey!, baseUrl: a["gateway-url"] as string | undefined, model: a.model as string | undefined, messages });
   } catch (e) {
     if (e instanceof GatewayError) fail(`Gateway refused the request${e.type ? ` (${e.type})` : ""}: ${e.message}`);
     throw e;
   }
-  return text;
 }
 
 async function loadTools(file: string) {
