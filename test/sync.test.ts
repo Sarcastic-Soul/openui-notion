@@ -1,6 +1,7 @@
 // BlockSync against the strict mock: order, in-place updates, coalescing, deletes.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BlockSync } from "../src/notion/sync.js";
+import { ClientApi } from "../src/notion/api.js";
 import { text } from "../src/notion/rich-text.js";
 import { callout, columns, divider, heading, paragraph, todo, toggle, type VBlock } from "../src/render/vblock.js";
 import { tableBlock } from "../src/render/markdown.js";
@@ -116,5 +117,40 @@ describe("BlockSync", () => {
     expect(view()).toContain("paragraph: B2");
     expect(view()).toEqual(["paragraph: A2", "paragraph: B2"]);
     expect(errors).toEqual([]);
+  });
+});
+
+describe("Notion-Version", () => {
+  it("defaults to 2026-03-11, the first version with position on append", async () => {
+    expect(new ClientApi({ auth: "x" }).notionVersion).toBe("2026-03-11");
+  });
+
+  it("uses the flat after id on older versions, where the mock rejects position", async () => {
+    const old = new ClientApi({ auth: notion.mock.token, baseUrl: notion.url, rps: 500, notionVersion: "2025-09-03" });
+    const page = await old.createPage(notion.root, "old version");
+    const [a] = await old.append(page, [{ type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "A" } }] } }]);
+    await old.append(page, [{ type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "C" } }] } }]);
+    await old.append(page, [{ type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "B" } }] } }], { type: "after_block", after_block: { id: a.id } });
+    expect(outline(notion.mock.tree(page))).toEqual(["paragraph: A", "paragraph: B", "paragraph: C"]);
+    await expect(old.append(page, [], { type: "start" })).rejects.toThrow(/2026-03-11/);
+    const raw = await fetch(`${notion.url}/v1/blocks/${page}/children`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${notion.mock.token}`, "notion-version": "2025-09-03", "content-type": "application/json" },
+      body: JSON.stringify({ children: [], position: { type: "start" } }),
+    });
+    expect(raw.status).toBe(400);
+  });
+});
+
+describe("append results", () => {
+  it("fails loudly when Notion returns blocks that don't match the request", async () => {
+    const page = await notion.api.createPage(notion.root, "bad results");
+    const errors: string[] = [];
+    const liar = Object.create(notion.api) as typeof notion.api;
+    liar.append = async (parent, children, position) => (await notion.api.append(parent, children, position)).slice(1);
+    const sync = new BlockSync({ api: liar, rootId: page, onError: (e) => errors.push((e as Error).message) });
+    sync.reconcile([p("a", "A"), p("b", "B")]);
+    await sync.idle();
+    expect(errors.join()).toMatch(/1 blocks for 2 sent/);
   });
 });

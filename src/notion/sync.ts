@@ -232,10 +232,13 @@ export class BlockSync {
     const sent = batch.slice(0, payload.length);
     const results = await this.options.api.append(parentId, payload, position);
     this.stats.creates += 1;
-    sent.forEach((node, i) => {
-      const id = results[i]?.id;
-      if (id) this.setId(node, id);
-    });
+    // Notion returns the created blocks in request order; anything else means ids can't be trusted
+    const mismatch = results.length !== sent.length ? `${results.length} blocks for ${sent.length} sent` : sent.findIndex((n, i) => results[i]?.type !== n.type);
+    if (mismatch !== -1) {
+      const why = typeof mismatch === "string" ? mismatch : `block ${mismatch} is ${results[mismatch]?.type}, expected ${sent[mismatch].type}`;
+      throw new Error(`Append under ${parentId} returned unexpected results (${why}); block ids not assigned.`);
+    }
+    sent.forEach((node, i) => this.setId(node, results[i].id));
     // Too deep or too many for this request: they follow, right away, in order
     const rest = batch.slice(payload.length);
     this.queue.unshift(...[...leftovers, ...rest].map((node) => ({ kind: "create" as const, node })));
@@ -462,7 +465,7 @@ export class BlockSync {
       const now = plainText(content.rich_text);
       if (now === plainText(remote.rich_text)) return;
       node.remote = JSON.stringify({ ...remote, rich_text: content.rich_text ?? [] });
-      control.onChange(control.placeholder && now === control.placeholder ? "" : now);
+      control.onChange(control.placeholder ? withoutPlaceholder(content.rich_text, control.placeholder) : now);
       return;
     }
     if (control.kind === "date") {
@@ -493,6 +496,22 @@ export class BlockSync {
     });
     if (changed) table.control.onChange(body);
   }
+}
+
+/**
+ * What the user typed into an input that showed a placeholder. Notion has no placeholders, so
+ * the renderer writes it as gray italic text; a person may type before, after or over it, and
+ * text typed right next to it often takes on the same gray italic style.
+ */
+export function withoutPlaceholder(richText: unknown, placeholder: string): string {
+  const items = Array.isArray(richText) ? (richText as { plain_text?: string; annotations?: { italic?: boolean; color?: string } }[]) : [];
+  // Runs the renderer wrote (gray italic, exactly the placeholder) are dropped
+  const kept = items.filter((r) => !(r.annotations?.italic && r.annotations?.color === "gray" && r.plain_text === placeholder));
+  let typed = plainText(kept);
+  // Typed into the placeholder run itself: the run now holds placeholder + typed text
+  if (typed.startsWith(placeholder)) typed = typed.slice(placeholder.length);
+  else if (typed.endsWith(placeholder)) typed = typed.slice(0, -placeholder.length);
+  return typed.trim() === "" ? "" : typed;
 }
 
 /** Notion's answer for a block that was deleted (moved to the trash) in the meantime. */

@@ -82,7 +82,7 @@ export function markdownBlocks(source: string, key: string): VBlock[] {
       flushLists();
       const quote: string[] = [];
       let j = i;
-      while (j < lines.length && lines[j].trim().startsWith(">")) quote.push(lines[j++].trim().replace(/^>\s?/, ""));
+      while (j < lines.length && lines[j].trim().startsWith(">")) quote.push(lines[j++].trim().replace(/^(?:>\s?)+/, "")); // nested quotes are flattened
       i = j - 1;
       out.push(block(nextKey(), "quote", { rich_text: inlineMarkdown(quote.join("\n")) }));
       continue;

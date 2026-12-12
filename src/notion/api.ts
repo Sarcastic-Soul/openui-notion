@@ -24,6 +24,18 @@ export interface NotionApi {
   createPage(parentPageId: string, title: string, icon?: string): Promise<string>;
 }
 
+/**
+ * The Notion-Version sent with every request. 2026-03-11 is the first version whose append
+ * endpoint takes `position` (start, end, after a block); the SDK's own default (2025-09-03)
+ * only takes a flat `after` id.
+ */
+export const DEFAULT_NOTION_VERSION = "2026-03-11";
+
+/** Whether a Notion-Version takes `position` on append (2026-03-11 and later). */
+export function supportsPosition(version: string): boolean {
+  return version >= "2026-03-11";
+}
+
 export interface ClientApiOptions {
   auth: string;
   /** Another Notion-compatible server, such as the local mock. */
@@ -36,13 +48,15 @@ export interface ClientApiOptions {
 export class ClientApi implements NotionApi {
   readonly client: Client;
   readonly fetch: LimitedFetch;
+  readonly notionVersion: string;
 
   constructor(options: ClientApiOptions) {
+    this.notionVersion = options.notionVersion ?? DEFAULT_NOTION_VERSION;
     this.fetch = rateLimitedFetch({ rps: options.rps ?? 3, onRetry: options.onRetry });
     this.client = new Client({
       auth: options.auth,
       baseUrl: options.baseUrl,
-      notionVersion: options.notionVersion,
+      notionVersion: this.notionVersion,
       fetch: this.fetch as any,
       // The limiter retries 429s for every request; the SDK must not retry on its own too
       retry: false,
@@ -53,9 +67,17 @@ export class ClientApi implements NotionApi {
     const res = await this.client.blocks.children.append({
       block_id: parentId,
       children: children as any,
-      ...(position ? { position: position as any } : {}),
+      ...this.placement(position),
     });
     return res.results as NotionBlock[];
+  }
+
+  /** `position` on 2026-03-11 and later; the older flat `after` id before that. */
+  private placement(position?: Position): Record<string, unknown> {
+    if (!position || position.type === "end") return {};
+    if (supportsPosition(this.notionVersion)) return { position };
+    if (position.type === "after_block") return { after: position.after_block.id };
+    throw new Error(`Notion-Version ${this.notionVersion} can't insert at the start of a page; use ${DEFAULT_NOTION_VERSION} or later.`);
   }
 
   async update(blockId: string, body: object) {

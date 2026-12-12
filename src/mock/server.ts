@@ -69,7 +69,7 @@ export interface MockStats {
   errors: { status: number; code: string; message: string; route: string }[];
 }
 
-const VERSIONS = new Set(["2022-06-28", "2025-09-03", "2026-03-11"]);
+const VERSIONS = new Set(["2022-06-28", "2025-09-03", "2026-03-11", "2026-12-01"]);
 const COLORS = new Set(
   ["default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"].flatMap((c) =>
     c === "default" ? [c] : [c, `${c}_background`],
@@ -235,7 +235,7 @@ export class MockNotion {
     }
     if (resource === "blocks" && id) {
       if (sub === "children" && method === "GET") return this.listChildren(id, url);
-      if (sub === "children" && method === "PATCH") return this.append(id, body);
+      if (sub === "children" && method === "PATCH") return this.append(id, body, headers.get("notion-version") ?? "");
       if (!sub && method === "GET") return this.blockJson(this.block(id));
       if (!sub && method === "PATCH") return this.updateBlock(id, body);
       if (!sub && method === "DELETE") return this.deleteBlock(id);
@@ -338,8 +338,11 @@ export class MockNotion {
     return { object: "list", results: page.map((c) => this.blockJson(this.blocks.get(c)!)), next_cursor: next, has_more: Boolean(next), type: "block", block: {} };
   }
 
-  private append(parentId: string, body: any) {
-    onlyKeys(body, ["children", "after", "position", "notifications"], "body");
+  private append(parentId: string, body: any, version: string) {
+    // `position` arrived in 2026-03-11 (replacing the flat `after` id, which stays deprecated)
+    if (version < "2026-03-11") {
+      onlyKeys(body, ["children", "after"], "body");
+    } else onlyKeys(body, ["children", "after", "position", "notifications"], "body");
     if (!Array.isArray(body.children)) throw invalid("body.children should be defined, instead was `undefined`.");
     if (body.children.length > 100) throw invalid(`body.children.length should be ≤ \`100\`, instead was \`${body.children.length}\`.`);
     if (body.after && body.position) throw invalid("Provide either `after` or `position`, not both.");

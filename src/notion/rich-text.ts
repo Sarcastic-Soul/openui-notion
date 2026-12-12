@@ -131,7 +131,7 @@ export function findDateMention(items: unknown): { start: string; end: string | 
 // ─── Inline markdown ───
 
 const INLINE =
-  /(\*\*\*([^*]+)\*\*\*)|(\*\*([^*]+)\*\*)|(__([^_]+)__)|(~~([^~]+)~~)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)\s]+)\))|(\*([^*\s][^*]*)\*)|(_([^_\s][^_]*)_)|(\$([^$\n]+)\$)/g;
+  /(\*\*\*([^*]+)\*\*\*)|(\*\*([^*]+)\*\*)|(__([^_]+)__)|(~~([^~]+)~~)|(`([^`]+)`)|(\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\))|(\*([^*\s][^*]*)\*)|(_([^_\s][^_]*)_)|(\$([^$\n]+)\$)/g;
 
 /** Inline markdown (bold, italic, strike, code, links, $math$) to rich text. */
 export function inlineMarkdown(source: string, base: Annotations = {}): RichText[] {
