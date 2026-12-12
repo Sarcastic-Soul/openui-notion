@@ -5,7 +5,7 @@
 // render → mount (first time) or commit → render, plus a subscription that renders again on
 // every store or query change. Each render maps the evaluated tree to virtual blocks and hands
 // them to BlockSync, which writes the difference to Notion under the rate limit.
-import type { ActionEvent, Library, OpenUIError } from "@openuidev/lang-core";
+import { mergeStatements, type ActionEvent, type Library, type OpenUIError } from "@openuidev/lang-core";
 import {
   createRendererRuntime,
   type FieldErrors,
@@ -97,6 +97,35 @@ export class NotionRenderer {
       this.update(text, true);
     }
     this.update(text, false);
+  }
+
+  /** The program on the page: the last response, with every patch merged in. */
+  get program(): string | null {
+    return this.response;
+  }
+
+  /**
+   * Edit mode (OpenUI spec: prompt.md 6.4, language.md 7). Merges a patch, only the changed
+   * statements (or prose with a fenced patch), into the current program with lang-core's
+   * `mergeStatements`, then renders the result. The page is patched in place: statements the
+   * patch leaves alone keep their blocks and ids, and only blocks whose content changed are
+   * rewritten; `name = null` deletes a statement and its blocks. State is kept.
+   */
+  applyPatch(patch: string): string {
+    const merged = this.response ? mergeStatements(this.response, patch) : patch;
+    this.update(merged, false);
+    return merged;
+  }
+
+  /**
+   * Streams an edit-mode patch and merges it once it is complete. The spec merges at the end
+   * on purpose: merging a half-written patch could drop statements its unfinished `root`
+   * doesn't reach yet. Returns the merged program.
+   */
+  async streamPatch(chunks: AsyncIterable<string> | Iterable<string>): Promise<string> {
+    let text = "";
+    for await (const chunk of chunks) text += chunk;
+    return this.applyPatch(text);
   }
 
   /** Resolves when every write so far has reached Notion. */

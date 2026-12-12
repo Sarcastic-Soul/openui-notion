@@ -1,0 +1,3 @@
+intro = Callout("success", "You're on the beta list", "Thanks for signing up. Keep ticking the launch tasks: the progress line keeps count.")
+c4 = CheckBoxItem("Post on X", "Tag the OpenUI team and link the repo", "post")
+signup = TextContent("**Signed up.** We'll write to you before your start date.")

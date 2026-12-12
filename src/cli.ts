@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { ActionEvent } from "@openuidev/lang-core";
 import { systemPrompt } from "./library/index.js";
-import { ClientApi, parsePageId } from "./notion/api.js";
+import { ClientApi, DEFAULT_NOTION_VERSION, parsePageId } from "./notion/api.js";
 import { NotionRenderer } from "./renderer.js";
 import { DEFAULT_GATEWAY, DEFAULT_MODEL, GatewayError, streamCompletion, type ChatMessage } from "./stream/gateway.js";
 import { replayChunks } from "./stream/replay.js";
@@ -43,12 +43,17 @@ Notion
   --charts <mode>       image (PNG via file upload, default) or text (Unicode bars)
   --no-chart-data       No "Data" table under chart images
   --tools <module>      JS module whose exports are the tools for Query()/Mutation()
-  --follow-ups          With --prompt: answer @ToAssistant clicks with a new turn below
+  --follow-ups          With --prompt: answer @ToAssistant clicks with an edit-mode patch
+                        that updates the page in place (only changed blocks rewritten)
+  --new-turns           With --follow-ups: write each answer below the last, after a divider
+  --patch <file>        With --replay: answer the first @ToAssistant click with this saved
+                        patch (bundled: launch-plan.patch), merged into the page in place
 
 Mock
   --mock                Run against a local mock of the Notion API with a preview page
   --port <n>            Mock port (default 5304)
   --notion-url <url>    Base URL of another Notion-compatible API
+  --notion-version <v>  Notion-Version header (default ${DEFAULT_NOTION_VERSION})
 
 Model
   --model <id>          Default ${DEFAULT_MODEL}
@@ -76,9 +81,12 @@ async function main() {
       "no-chart-data": { type: "boolean" },
       tools: { type: "string" },
       "follow-ups": { type: "boolean" },
+      "new-turns": { type: "boolean" },
+      patch: { type: "string" },
       mock: { type: "boolean" },
       port: { type: "string" },
       "notion-url": { type: "string" },
+      "notion-version": { type: "string" },
       model: { type: "string" },
       "gateway-url": { type: "string" },
       "print-prompt": { type: "boolean" },
@@ -113,6 +121,7 @@ async function main() {
     auth: token!,
     baseUrl,
     rps: a.rps ? Number(a.rps) : 3,
+    notionVersion: a["notion-version"],
     onRetry: ({ status, waitMs }) => log(`Notion said ${status}; waiting ${Math.round(waitMs / 100) / 10}s`),
   });
 
@@ -132,7 +141,8 @@ async function main() {
     if (event.type === "open_url") return log(`Open: ${String(event.params?.url)}`);
     if (event.type === "continue_conversation") {
       log(`Message for the assistant: "${event.humanFriendlyMessage}"`);
-      if (a["follow-ups"] && a.prompt) void followUp(event);
+      if (a["follow-ups"] && a.prompt) void followUp(event).catch((e) => log(`Follow-up failed: ${(e as Error).message}`));
+      else if (a.patch && !patched) void replayPatch();
       else if (!a.prompt) log("(replay mode: no model call; use --prompt with --follow-ups to answer it)");
       return;
     }
@@ -158,7 +168,9 @@ async function main() {
   renderer = makeRenderer();
   const started = Date.now();
   if (a.prompt) {
-    messages.push({ role: "system", content: systemPrompt() }, { role: "user", content: a.prompt });
+    // Edit mode only when answers patch the page; otherwise every answer is a full program
+    const editMode = Boolean(a["follow-ups"] && !a["new-turns"]);
+    messages.push({ role: "system", content: systemPrompt({ editMode }) }, { role: "user", content: a.prompt });
     const answer = await streamAnswer(renderer, messages, a);
     if (a.save) fs.writeFileSync(a.save, answer);
   } else if (a.replay) {
@@ -174,14 +186,40 @@ async function main() {
 
   async function followUp(event: ActionEvent) {
     const context = ["User clicked: " + event.humanFriendlyMessage, event.formState ?? {}, ...(event.params?.context != null ? [event.params.context] : [])];
-    messages.push({ role: "user", content: `${event.humanFriendlyMessage}\ncontext and form values = ${JSON.stringify(context)}` });
-    // The new answer goes below everything so far, after a divider
-    const lastId = (await api.children(target)).at(-1)?.id ?? null;
-    const [divider] = await api.append(target, [{ type: "divider", divider: {} }], lastId ? { type: "after_block", after_block: { id: lastId } } : undefined);
-    const next = makeRenderer(divider.id);
-    await streamAnswer(next, messages, a);
-    await next.idle();
-    next.watch(Number(a.poll ?? 2500));
+    const user = `${event.humanFriendlyMessage}\ncontext and form values = ${JSON.stringify(context)}`;
+    if (a["new-turns"]) {
+      messages.push({ role: "user", content: user });
+      // The new answer goes below everything so far, after a divider
+      const lastId = (await api.children(target)).at(-1)?.id ?? null;
+      const [divider] = await api.append(target, [{ type: "divider", divider: {} }], lastId ? { type: "after_block", after_block: { id: lastId } } : undefined);
+      const next = makeRenderer(divider.id);
+      await streamAnswer(next, messages, a);
+      await next.idle();
+      next.watch(Number(a.poll ?? 2500));
+      return;
+    }
+    // Edit mode: the model sees the current program (as its last turn) and answers with a patch
+    const last = messages.findLast((m) => m.role === "assistant");
+    if (last) last.content = renderer.program ?? last.content;
+    messages.push({ role: "user", content: user });
+    log("The model is writing an edit…");
+    const patch = await modelText(messages, a);
+    messages.push({ role: "assistant", content: patch });
+    const before = api.fetch.stats.requests;
+    renderer.applyPatch(patch);
+    await renderer.idle();
+    log(`Patched the page in place: ${api.fetch.stats.requests - before} Notion requests.`);
+  }
+
+  let patched = false;
+  async function replayPatch() {
+    patched = true;
+    const patch = fs.readFileSync(replayPath(a.patch!), "utf8");
+    log(`Replaying the saved patch ${a.patch} as the answer…`);
+    const before = api.fetch.stats.requests;
+    await renderer.streamPatch(replayChunks(patch, { chunkSize: Number(a.chunk ?? 24), delayMs: Number(a.delay ?? 60) }));
+    await renderer.idle();
+    log(`Patched the page in place: ${api.fetch.stats.requests - before} Notion requests.`);
   }
 
   // ─── Live ───
@@ -230,6 +268,21 @@ async function streamAnswer(renderer: NotionRenderer, messages: ChatMessage[], a
     throw e;
   }
   messages.push({ role: "assistant", content: text });
+  return text;
+}
+
+/** The model's whole answer as text (for patches, which are merged once complete). */
+async function modelText(messages: ChatMessage[], a: Record<string, unknown>): Promise<string> {
+  const apiKey = process.env.THESYS_API_KEY;
+  if (!apiKey) fail("THESYS_API_KEY is not set (needed for --prompt).");
+  let text = "";
+  try {
+    for await (const delta of streamCompletion({ apiKey: apiKey!, baseUrl: a["gateway-url"] as string | undefined, model: a.model as string | undefined, messages }))
+      text += delta;
+  } catch (e) {
+    if (e instanceof GatewayError) fail(`Gateway refused the request${e.type ? ` (${e.type})` : ""}: ${e.message}`);
+    throw e;
+  }
   return text;
 }
 

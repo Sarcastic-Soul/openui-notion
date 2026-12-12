@@ -8,7 +8,7 @@ import type { ActionEvent } from "@openuidev/lang-core";
 import { ClientApi } from "../src/notion/api.js";
 import { NotionRenderer, type NotionRendererOptions } from "../src/renderer.js";
 import { chunkText } from "../src/stream/replay.js";
-import { blockText, findBlock, mockNotion, outline, type MockHandle } from "./helpers.js";
+import { allBlocks, blockText, findBlock, mockNotion, outline, type MockHandle } from "./helpers.js";
 
 const example = (name: string) => fs.readFileSync(path.join(import.meta.dirname, "../examples", name), "utf8");
 
@@ -213,6 +213,64 @@ out = TextContent("People: " + people.count)`;
     await waitFor(() => blockText(findBlock(tree(), "paragraph", "People")) === "People: 4");
     expect(calls).toEqual([{ team: "eng" }, { team: "design" }]);
     expect(findBlock(tree(), "to_do", "Engineering").to_do.checked).toBe(false);
+  });
+});
+
+describe("placeholders", () => {
+  const program = `$name = ""
+root = Stack([Input("name", "Your name", "text", {}, $name), TextContent("Hello " + $name)])`;
+
+  it("ignores the gray placeholder when a person types next to it", async () => {
+    const { tree, edit, renderer, notion } = await setup(program);
+    const box = () => findBlock(tree(), "callout", "");
+    // Typed at the end of the placeholder run: Notion keeps it in the same run
+    await edit({ blockId: box().id, text: "Your nameAda" });
+    expect(renderer.last!.view.store.get("$name")).toBe("Ada");
+    expect(blockText(findBlock(tree(), "paragraph", "Hello"))).toBe("Hello Ada");
+    // Cleared again: back to the placeholder
+    await edit({ blockId: box().id, text: "" });
+    expect(renderer.last!.view.store.get("$name")).toBe("");
+    // The placeholder as its own gray italic run, then the typed text in a plain run
+    notion.mock.userEdit({ blockId: box().id, text: "x" });
+    const rt = [
+      { type: "text", text: { content: "Your name" }, annotations: { italic: true, color: "gray" } },
+      { type: "text", text: { content: "Grace" } },
+    ];
+    await notion.api.update(box().id, { callout: { rich_text: rt } });
+    await renderer.pollOnce();
+    expect(renderer.last!.view.store.get("$name")).toBe("Grace");
+  });
+});
+
+describe("edit mode: patching the page in place", () => {
+  it("rewrites only the blocks a patch changes", async () => {
+    const { tree, renderer, notion, writeErrors } = await setup(example("launch-plan.oui"));
+    const before = new Map(allBlocks(tree()).map((b: any) => [b.id, `${b.type}:${blockText(b)}`]));
+    const requests = notion.mock.stats.requests;
+    const merged = await renderer.streamPatch(chunkText(example("launch-plan.patch.oui"), 30));
+    await renderer.idle();
+    expect(writeErrors).toEqual([]);
+    expect(merged).toContain(`signup = TextContent("**Signed up.**`);
+    const after = allBlocks(tree());
+    const kept = after.filter((b: any) => before.has(b.id));
+    const changed = kept.filter((b: any) => before.get(b.id) !== `${b.type}:${blockText(b)}`).map((b: any) => b.type);
+    const added = after.filter((b: any) => !before.has(b.id)).map((b: any) => `${b.type}:${blockText(b)}`);
+    // Two statements replaced in place, the form replaced by one paragraph, the rest untouched
+    expect(changed.sort()).toEqual(["callout", "to_do"]);
+    expect(added).toEqual(["paragraph:Signed up. We'll write to you before your start date."]);
+    expect(kept.length).toBe(before.size - 8);
+    expect(findBlock(tree(), "callout", "beta list").id).toBe([...before].find(([, t]) => t.startsWith("callout:How to use"))![0]);
+    expect(notion.mock.stats.requests - requests).toBeLessThanOrEqual(12);
+    expect(allText(tree())).not.toContain("Join the beta");
+  });
+
+  it("keeps state across a patch", async () => {
+    const { tree, edit, renderer } = await setup(example("launch-plan.oui"));
+    await edit({ blockId: findBlock(tree(), "to_do", "Write the README").id, checked: true });
+    renderer.applyPatch('progress = TextContent("Done so far: " + doneCount)');
+    await renderer.idle();
+    expect(blockText(findBlock(tree(), "paragraph", "Done so far"))).toBe("Done so far: 1");
+    expect(findBlock(tree(), "to_do", "Write the README").to_do.checked).toBe(true);
   });
 });
 

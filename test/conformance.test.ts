@@ -238,9 +238,13 @@ describe("OpenUI 1.0 conformance fixtures, rendered into Notion (mock)", () => {
           diffs = programDiffs(r, expected).map((d) => `streamed ${d}`);
           r.renderer.close();
         } else if (has("patch.oui")) {
-          const merged = mergeStatements(read(area, name, "input.oui"), read(area, name, "patch.oui"));
+          // The product's edit flow: render the program, then patch the page in place
+          const r = await renderCase(id, read(area, name, "input.oui"));
+          r.renderer.applyPatch(read(area, name, "patch.oui"));
+          await settle(r.renderer);
+          const merged = r.renderer.program ?? "";
+          expect(merged).toBe(mergeStatements(read(area, name, "input.oui"), read(area, name, "patch.oui")));
           const statements = merged.split("\n").flatMap((l) => /^(\$?\w+)\s*=(?!=)/.exec(l)?.[1] ?? []);
-          const r = await renderCase(id, merged);
           diffs = programDiffs(r, expected, statements);
           r.renderer.close();
         } else {
