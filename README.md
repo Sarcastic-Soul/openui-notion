@@ -34,6 +34,13 @@ npm link        # optional: puts `openui-notion` on your PATH
 
 Without `npm link`, use `node dist/cli.js` wherever this README says `openui-notion`.
 
+Or install it into another project straight from GitHub (npm 12 needs `--allow-git` for GitHub packages; it isn't on the npm registry):
+
+```bash
+npm install --allow-git=root github:Sarcastic-Soul/openui-notion
+npx openui-notion --mock --replay launch-plan
+```
+
 ## Use it with your Notion
 
 These steps need your Notion account, so you do them yourself. The tool never asks for or creates a token.
