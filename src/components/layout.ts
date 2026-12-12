@@ -29,7 +29,10 @@ const Stack: NotionComponent = {
   blocks(n, ctx) {
     const p = props(n);
     const children = Array.isArray(p.children) ? p.children : [];
-    if (p.direction === "row") return row(ctx, children, p.wrap ? 3 : Math.min(Math.max(children.length, 2), 4));
+    if (p.direction === "row") {
+      if (!ctx.inColumn && ctx.waitingForChildren(n)) return [];
+      return row(ctx, children, p.wrap ? 3 : Math.min(Math.max(children.length, 2), 4));
+    }
     return ctx.blocks(children);
   },
 };
@@ -39,7 +42,10 @@ const Card: NotionComponent = {
   blocks(n, ctx) {
     const p = props(n);
     const children = Array.isArray(p.children) ? p.children : [];
-    if (p.direction === "row") return row(ctx, children, p.wrap ? 3 : Math.min(Math.max(children.length, 2), 4));
+    if (p.direction === "row") {
+      if (!ctx.inColumn && ctx.waitingForChildren(n)) return [];
+      return row(ctx, children, p.wrap ? 3 : Math.min(Math.max(children.length, 2), 4));
+    }
     return ctx.blocks(children);
   },
 };
@@ -89,6 +95,7 @@ const Carousel: NotionComponent = {
   blocks(n, ctx) {
     const slides = (Array.isArray(props(n).children) ? props(n).children : []) as unknown[];
     if (ctx.inColumn) return ctx.blocks(slides);
+    if (ctx.waitingForChildren(n)) return [];
     const inner = ctx.with({ inColumn: true });
     const cols = slides.map((slide, i) => inner.blocks(Array.isArray(slide) ? slide : [slide], `slide${i}`));
     return columns(ctx.key, cols, 3);

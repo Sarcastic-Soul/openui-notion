@@ -40,6 +40,10 @@ export interface PassState {
   validators: Map<string, FieldValidator>;
   /** Called when field errors change, to render again. */
   invalidate(): void;
+  /** While streaming: the statement still being written, held back until it is complete. */
+  openStatement?: string | null;
+  /** While streaming: whether a statement still refers to names not written yet. */
+  waitsForRefs?: (statement: string) => boolean;
 }
 
 export class MapContext {
@@ -83,6 +87,8 @@ export class MapContext {
       if (v == null || v === false) return;
       if (Array.isArray(v)) return v.forEach((x, j) => visit(x, j));
       if (isElementNode(v)) {
+        // Not written until its statement is complete, so its block type doesn't change mid-stream
+        if (this.isStreaming && this.pass.openStatement && statementOf(v) === this.pass.openStatement) return;
         out.push(...this.element(v, this.childKey(v, slot, used)));
         return;
       }
@@ -93,6 +99,16 @@ export class MapContext {
     };
     visit(value, 0);
     return out;
+  }
+
+  /**
+   * While streaming, true when this element's statement still refers to children that haven't
+   * arrived. Layouts whose block type depends on how many children there are (a single item is
+   * drawn flat, two or more become a column list) wait for them instead of being rebuilt.
+   */
+  waitingForChildren(node: ElementNode): boolean {
+    const statement = statementOf(node);
+    return Boolean(this.isStreaming && statement && this.pass.waitsForRefs?.(statement));
   }
 
   /** Rich text for a child value: inline components keep their styling. */
@@ -224,6 +240,11 @@ export class MapContext {
 }
 
 /** Plain text of an element, for places that only take text (table cells, captions). */
+/** The statement an element comes from: its own, or the one it is written inline in. */
+function statementOf(node: ElementNode): string | undefined {
+  return node.statementId ?? node.componentId?.split(".")[0];
+}
+
 export function plainOf(value: unknown): string {
   if (value == null) return "";
   if (Array.isArray(value)) return value.map(plainOf).filter(Boolean).join(", ");

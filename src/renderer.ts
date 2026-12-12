@@ -18,7 +18,8 @@ import { notionLibrary } from "./library/index.js";
 import type { NotionApi } from "./notion/api.js";
 import { BlockSync } from "./notion/sync.js";
 import { defaultRenderOptions, MapContext, type PassState, type RenderOptions } from "./render/context.js";
-import type { VBlock } from "./render/vblock.js";
+import { callout, type VBlock } from "./render/vblock.js";
+import { text } from "./notion/rich-text.js";
 
 export interface NotionRendererOptions {
   api: NotionApi;
@@ -41,6 +42,33 @@ export interface NotionRendererOptions {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * The statement still being written: the last one in the text so far. Its arguments are not all
+ * in yet (TextContent's size, Stack's direction, a chart's data…), so the block type it maps to
+ * can still change; it is written once the next statement starts or the stream ends.
+ */
+/** Shown at the top of the page while an edit-mode patch streams in; removed when it is merged. */
+const UPDATING_HINT = callout("openui:updating", text("Updating this page…", { italic: true, color: "gray" }), "⏳", "gray_background");
+
+/** Whether a statement still refers to names that haven't been written (or finished) yet. */
+function refsWaiting(text: string, unresolved: string[]): (statement: string) => boolean {
+  const missing = new Set(unresolved.filter(Boolean));
+  if (!missing.size) return () => false;
+  const sources = new Map<string, string>();
+  for (const m of text.matchAll(/^[ \t]*(\$?[A-Za-z_]\w*)[ \t]*=(?!=)(.*)$/gm)) sources.set(m[1], m[2]);
+  return (statement) => {
+    // References only: not words inside strings, not component or function calls
+    const code = (sources.get(statement) ?? "").replace(/"(?:[^"\\]|\\.)*"?/g, '""');
+    return [...code.matchAll(/(\$?[A-Za-z_]\w*)(?![\w(])(?!\s*\()/g)].some((m) => missing.has(m[1]));
+  };
+}
+
+export function openStatement(text: string): string | null {
+  let last: string | null = null;
+  for (const m of text.matchAll(/^[ \t]*(\$?[A-Za-z_][\w]*)[ \t]*=(?!=)/gm)) last = m[1];
+  return last;
+}
+
 export class NotionRenderer {
   readonly runtime: RendererRuntime;
   readonly sync: BlockSync;
@@ -50,6 +78,8 @@ export class NotionRenderer {
   private streaming = false;
   private mounted = false;
   private closed = false;
+  /** While an edit-mode patch streams in: a hint at the top of the page. */
+  private patching = false;
   private scheduled = false;
   private unsubscribe: () => void;
   private fieldErrors = new Map<string, FieldErrors>();
@@ -123,8 +153,19 @@ export class NotionRenderer {
    * doesn't reach yet. Returns the merged program.
    */
   async streamPatch(chunks: AsyncIterable<string> | Iterable<string>): Promise<string> {
+    // The patch is merged only at the end, so the page says it is being updated meanwhile
+    this.patching = true;
+    if (this.response !== null) this.render();
     let text = "";
-    for await (const chunk of chunks) text += chunk;
+    try {
+      for await (const chunk of chunks) text += chunk;
+    } catch (error) {
+      // No patch: take the hint away again
+      this.patching = false;
+      if (this.response !== null) this.render();
+      throw error;
+    }
+    this.patching = false;
     return this.applyPatch(text);
   }
 
@@ -203,6 +244,10 @@ export class NotionRenderer {
       errors: this.fieldErrors,
       validators: new Map(),
       invalidate: () => this.schedule(),
+      openStatement: this.streaming ? openStatement(this.response ?? "") : null,
+      waitsForRefs: this.streaming
+        ? refsWaiting(this.response ?? "", [...(rt.getParseResult()?.meta.unresolved ?? []), openStatement(this.response ?? "") ?? ""])
+        : undefined,
     };
     let blocks: VBlock[] = [];
     try {
@@ -215,7 +260,7 @@ export class NotionRenderer {
     }
     rt.setRenderError(this, null);
     this.blocks = blocks;
-    this.sync.reconcile(blocks);
+    this.sync.reconcile(this.patching ? [UPDATING_HINT, ...blocks] : blocks);
     // Effects after the render: component defaults (gated on streaming inside the runtime)
     for (const request of pass.defaults) view.applyDefault(request);
   }

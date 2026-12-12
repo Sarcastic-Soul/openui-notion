@@ -100,6 +100,8 @@ function chart(toSpec: (n: ElementNode) => ChartSpec): NotionComponent {
     blocks(n: ElementNode, ctx: MapContext) {
       const spec = toSpec(n);
       if (!ready(spec)) {
+        // Data still streaming in: write nothing yet, so the chart isn't a paragraph first
+        if (ctx.isStreaming) return [];
         return [paragraph(ctx.key, text(`📊 ${NAMES[spec.kind]}: waiting for data…`, { italic: true }), "gray")];
       }
       if (ctx.options.charts === "text") {
