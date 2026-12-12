@@ -14,6 +14,7 @@ The GIF shows the local preview of the mock Notion API (see [Testing without Not
 - **Charts are images.** Bar, line, area, radar, pie, radial, stacked and scatter charts are drawn to PNG and uploaded with Notion's file upload API, with a "Data" toggle holding the numbers as a table.
 - **Stays live.** To-dos act as checkboxes, radio buttons, selects and buttons. Callouts with an icon act as text inputs (✏️ text, ✉️ email, 📝 long text, 🎚️ slider, 📅 date). Table cells can be edited. The renderer polls those blocks, updates `$state` and form values, and rewrites only the blocks that depend on them.
 - **Stays under Notion's rate limit.** One write queue for the page, at most 3 requests per second, with `Retry-After` handling. Text that grows over 20 chunks gets written once or twice, not 20 times. Each OpenUI element keeps the same Notion block id for its whole life.
+- **No rebuilds while streaming.** The statement still being written is held back until it is complete, and row layouts wait for their children, so a block is never written as one type and then replaced by another (a paragraph that turns into a heading, a single item that becomes a column). Streaming `all-components` went from 107 requests with 4 rebuilds to 65 requests with none.
 - **Edits patch the page in place.** In edit mode the model answers a follow-up with only the statements it changed. The renderer merges them into the current program with lang-core's `mergeStatements` and rewrites only the blocks that changed; everything else keeps its block and id.
 - **Same prompt as the web.** It uses the 82 components of the standard `openuiLibrary` with the same prop schemas, so a backend's system prompt works unchanged. Every language feature (state, bindings, forms, validation, actions, `Query`, `Mutation`) comes from `createRendererRuntime` in `@openuidev/lang-core`.
 
@@ -128,7 +129,7 @@ console.log(renderer.program);              // the merged program, to send with 
 Notion has no buttons, inputs or sliders, so interactive components use blocks a person can change in Notion:
 
 - **To-dos** are choices and buttons. A button is a to-do labelled "↵ tick to run": tick it, the action runs, and the renderer unticks it again. A link button (`@OpenUrl`) has a real link on its label.
-- **Callouts with an icon** are text inputs. Type into the callout. Notion has no placeholders, so the placeholder is written as gray italic text; the renderer drops it from what it reads, also when you type right before or after it instead of replacing it.
+- **Callouts with an icon** are text inputs. Type into the callout. Notion has no placeholders, so the placeholder is written as gray italic text; the renderer drops it from what it reads, also when you type before, after or in the middle of it instead of replacing it.
 - **Date pickers** are callouts where you type `@` and pick a date (a Notion date mention).
 - **Editable tables** are Notion tables: edit a cell, then tick "Save changes".
 
@@ -236,15 +237,15 @@ The same without the script: `openui-notion --mock --replay launch-plan --patch 
 
 ```bash
 npm run typecheck
-npm test               # 118 tests: unit, conformance, end to end against the mock
+npm test               # 123 tests: unit, conformance, end to end against the mock
 npm run screenshots    # docs/screenshots/*.png and docs/demo.gif (needs ffmpeg)
 ```
 
 `npm run screenshots` uses Playwright's Chromium (`npx playwright install chromium` once), or any Chrome you point to: `CHROME_PATH=/usr/bin/google-chrome npm run screenshots`. `PORT` sets the port (default 5304).
 
 - **Unit:** rich text limits, markdown to blocks, the rate limiter (pacing, `Retry-After`, retries), charts, the vendored library (its spec, JSON schema and prompt equal `openuiLibrary`'s).
-- **Block sync:** order, in-place updates, coalescing, inserts in the middle, type and table-width changes, 230 blocks over several requests, blocks deleted by the user, append results that don't match the request (fails loudly), and `Notion-Version` handling (`position` from 2026-03-11, `after` before).
-- **End to end:** the demo streamed at the real limit (no 429s, peak ≤3/s, same page as a one-shot write), recovery from 429s, chart upload, all 82 components without a Notion error, and the live loop: ticks, two ticks in one poll, slider, required fields, form submit with `formState`, `@OpenUrl`, edited table cells, a `Query` that reruns when a ticked option changes its input, placeholders a person types next to, and edit-mode patches (only changed blocks rewritten, state kept).
+- **Block sync:** order, in-place updates, coalescing, inserts in the middle, type and table-width changes, 230 blocks over several requests, blocks deleted by the user, append results that don't match the request (the parent is read again and ids matched; blocks that weren't created are written again), and `Notion-Version` handling (`position` from 2026-03-11, `after` before).
+- **End to end:** the demo streamed at the real limit (no 429s, peak ≤3/s, same page as a one-shot write), recovery from 429s, chart upload, all 82 components without a Notion error, and the live loop: ticks, two ticks in one poll, slider, required fields, form submit with `formState`, `@OpenUrl`, edited table cells, a `Query` that reruns when a ticked option changes its input, placeholders a person types next to, edit-mode patches (only changed blocks rewritten, state kept, "Updating…" hint while streaming), and a chart whose data changed (uploaded again, same image block updated).
 
 ## Limits
 
@@ -254,7 +255,8 @@ npm run screenshots    # docs/screenshots/*.png and docs/demo.gif (needs ffmpeg)
 - **Deleted blocks come back.** If you delete one of the renderer's blocks in Notion, it is written again at the next update of that element.
 - **Passwords aren't hidden.** Notion has no password field.
 - **Selected options look done.** Notion strikes through every ticked to-do, including a selected radio or select option.
-- **Patches apply when complete.** An edit-mode patch is merged once it has finished streaming, as the spec asks; a half-written patch could drop statements its unfinished `root` doesn't reach yet.
+- **Patches apply when complete.** An edit-mode patch is merged once it has finished streaming, as the spec asks; a half-written patch could drop statements its unfinished `root` doesn't reach yet. Meanwhile a gray "⏳ Updating this page…" callout sits at the top of the page.
+- **Blocks appear one statement late.** A statement is written when the next one starts, so text doesn't grow letter by letter inside a block.
 - **Images need public URLs.** Image components use external URLs; only charts are uploaded.
 
 ## Project layout
