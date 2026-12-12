@@ -1,0 +1,193 @@
+// NotionRenderer: one OpenUI message rendered into a Notion page.
+//
+// The language (parsing, streaming, state, expressions, actions, Query/Mutation) is the official
+// runtime from @openuidev/lang-core/runtime, driven the way its headless reference driver does:
+// render → mount (first time) or commit → render, plus a subscription that renders again on
+// every store or query change. Each render maps the evaluated tree to virtual blocks and hands
+// them to BlockSync, which writes the difference to Notion under the rate limit.
+import type { ActionEvent, Library, OpenUIError } from "@openuidev/lang-core";
+import {
+  createRendererRuntime,
+  type FieldErrors,
+  type RendererRuntime,
+  type RendererTree,
+  type RendererView,
+  type ToolProviderInput,
+} from "@openuidev/lang-core/runtime";
+import { notionLibrary } from "./library/index.js";
+import type { NotionApi } from "./notion/api.js";
+import { BlockSync } from "./notion/sync.js";
+import { defaultRenderOptions, MapContext, type PassState, type RenderOptions } from "./render/context.js";
+import type { VBlock } from "./render/vblock.js";
+
+export interface NotionRendererOptions {
+  api: NotionApi;
+  /** The page (or block) to render into. */
+  pageId: string;
+  /** Render after this existing block (to keep what the page already holds above). */
+  afterId?: string | null;
+  library?: Library<any, any>;
+  /** Tools for Query() and Mutation(): a map of async functions, or an MCP client. */
+  toolProvider?: ToolProviderInput;
+  /** Restored state (`$`-keys are bindings, other keys forms). */
+  initialState?: Record<string, unknown>;
+  render?: Partial<RenderOptions>;
+  onAction?(event: ActionEvent): void;
+  onError?(errors: OpenUIError[]): void;
+  onStateUpdate?(state: Record<string, unknown>): void;
+  /** A Notion request that failed (after retries). */
+  onWriteError?(error: unknown, context: string): void;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class NotionRenderer {
+  readonly runtime: RendererRuntime;
+  readonly sync: BlockSync;
+  private readonly library: Library<any, any>;
+  private readonly renderOptions: RenderOptions;
+  private response: string | null = null;
+  private streaming = false;
+  private mounted = false;
+  private closed = false;
+  private scheduled = false;
+  private unsubscribe: () => void;
+  private fieldErrors = new Map<string, FieldErrors>();
+  private live: { stop: boolean; done: Promise<void> } | null = null;
+  /** The last virtual tree (for tests and the preview). */
+  blocks: VBlock[] = [];
+  /** The runtime's last output: the evaluated element tree and the view components read. */
+  last: { view: RendererView; tree: RendererTree } | null = null;
+
+  constructor(private readonly options: NotionRendererOptions) {
+    this.library = options.library ?? notionLibrary;
+    this.renderOptions = { ...defaultRenderOptions, ...options.render };
+    this.sync = new BlockSync({
+      api: options.api,
+      rootId: options.pageId,
+      afterId: options.afterId,
+      onError: (e, ctx) => (options.onWriteError ? options.onWriteError(e, ctx) : console.error(`[openui-notion] ${ctx}:`, e)),
+    });
+    this.runtime = createRendererRuntime({
+      library: this.library,
+      initialState: () => this.options.initialState,
+      toolProvider: () => this.options.toolProvider,
+      callbacks: () => ({
+        onAction: this.options.onAction,
+        onError: this.options.onError,
+        onStateUpdate: this.options.onStateUpdate,
+      }),
+    });
+    this.unsubscribe = this.runtime.subscribe(() => this.schedule());
+  }
+
+  /** Renders the response so far. Call with each new chunk, then once with `isStreaming: false`. */
+  update(response: string | null, isStreaming: boolean) {
+    if (this.closed) return;
+    this.response = response;
+    this.streaming = isStreaming;
+    this.render();
+  }
+
+  /** Streams text chunks into the page and finishes the stream. */
+  async stream(chunks: AsyncIterable<string> | Iterable<string>) {
+    let text = "";
+    for await (const chunk of chunks) {
+      text += chunk;
+      this.update(text, true);
+    }
+    this.update(text, false);
+  }
+
+  /** Resolves when every write so far has reached Notion. */
+  async idle() {
+    // A render scheduled by a state change may queue more writes
+    for (let i = 0; i < 5; i++) {
+      await Promise.resolve();
+      await this.sync.idle();
+      if (!this.scheduled && !this.sync.pending) return;
+    }
+  }
+
+  /**
+   * Watches the page for the user's edits (ticked to-dos, typed inputs, picked dates, edited
+   * cells) and applies them to state; dependent blocks are rewritten. Notion has no push
+   * channel without a public webhook URL, so this polls only the blocks that can change.
+   */
+  watch(intervalMs = 2500) {
+    if (this.live) return;
+    const live = { stop: false, done: Promise.resolve() };
+    live.done = (async () => {
+      while (!live.stop && !this.closed) {
+        await sleep(intervalMs);
+        if (live.stop || this.closed) break;
+        if (this.sync.hasControls()) await this.sync.poll();
+      }
+    })();
+    this.live = live;
+  }
+
+  /** Reads the page for edits once, now. */
+  async pollOnce() {
+    await this.sync.poll();
+    await this.idle();
+  }
+
+  async stopWatching() {
+    if (!this.live) return;
+    this.live.stop = true;
+    await this.live.done;
+    this.live = null;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.live) this.live.stop = true;
+    this.unsubscribe();
+    this.runtime.unmount();
+  }
+
+  private schedule() {
+    if (this.scheduled || this.closed) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      if (!this.closed && this.response !== null) this.render();
+    });
+  }
+
+  private render() {
+    const rt = this.runtime;
+    rt.render(this.response, this.streaming);
+    if (!this.mounted) {
+      this.mounted = true;
+      rt.mount();
+    } else rt.commit();
+    const { view, tree } = (this.last = rt.render(this.response, this.streaming));
+
+    const pass: PassState = {
+      view,
+      library: this.library as PassState["library"],
+      options: this.renderOptions,
+      defaults: [],
+      errors: this.fieldErrors,
+      validators: new Map(),
+      invalidate: () => this.schedule(),
+    };
+    let blocks: VBlock[] = [];
+    try {
+      blocks = tree.root ? new MapContext(pass, "root").blocks([tree.root]) : [];
+    } catch (error) {
+      // A mapper that throws keeps the last good page, like a render-error boundary
+      rt.setRenderError(this, { error } as never);
+      this.options.onWriteError?.(error, "render");
+      return;
+    }
+    rt.setRenderError(this, null);
+    this.blocks = blocks;
+    this.sync.reconcile(blocks);
+    // Effects after the render: component defaults (gated on streaming inside the runtime)
+    for (const request of pass.defaults) view.applyDefault(request);
+  }
+}
