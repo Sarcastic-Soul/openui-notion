@@ -24,23 +24,20 @@ export async function startScenario(options: { port?: number; file?: string; chu
   let closed = false;
   let replying: Promise<void> = Promise.resolve();
 
-  // The next turn, as `--follow-ups` writes it: a divider, then the answer below. The demo has
-  // no model, so the answer is a fixed program filled in with the submitted form.
+  // The next turn, as `--follow-ups` does it: the model answers in edit mode with a patch (only
+  // the changed statements), merged into the page in place. The demo has no model, so the patch
+  // is examples/launch-plan.patch.oui with the submitted name filled in.
   function reply(formState: Record<string, any>) {
     const f = formState.signup ?? {};
-    const name = String(f.name?.value ?? "there").replace(/"/g, "'");
-    const email = String(f.email?.value ?? "").replace(/"/g, "'");
-    const start = String(f.start?.value ?? "soon");
-    const answer = `root = Stack([done, next])
-done = Callout("success", "You're on the beta list, ${name}", "We'll write to ${email} before ${start}.")
-next = TextContent("Next: tick the remaining launch tasks above, the progress line keeps count.", "small")`;
+    const name = String(f.name?.value ?? "").replace(/"/g, "'");
+    const patch = fs
+      .readFileSync(path.join(ROOT, "examples/launch-plan.patch.oui"), "utf8")
+      .replace("You're on the beta list", name ? `You're on the beta list, ${name}` : "You're on the beta list");
     replying = (async () => {
-      const lastId = (await api.children(page)).at(-1)?.id;
-      const [divider] = await api.append(page, [{ type: "divider", divider: {} }], lastId ? { type: "after_block", after_block: { id: lastId } } : undefined);
-      const next = new NotionRenderer({ api, pageId: page, afterId: divider.id });
-      await next.stream(replayChunks(answer, { chunkSize: 24, delayMs: 40 }));
-      await next.idle();
-      next.close();
+      const before = mock.stats.requests;
+      await renderer!.streamPatch(replayChunks(patch, { chunkSize: 24, delayMs: 30 }));
+      await renderer!.idle();
+      log(`patched in place: ${mock.stats.requests - before} requests`);
     })();
   }
 

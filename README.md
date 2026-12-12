@@ -1,5 +1,7 @@
 # OpenUI for Notion
 
+**Demo video: coming soon.**
+
 A model's OpenUI Lang answer, written into a Notion page as real Notion blocks while it streams, and kept live: tick a to-do or type into an input in Notion and the page updates itself.
 
 ![The launch plan streaming in, then a person ticking to-dos, moving the slider and submitting the form](docs/demo.gif)
@@ -12,17 +14,18 @@ The GIF shows the local preview of the mock Notion API (see [Testing without Not
 - **Charts are images.** Bar, line, area, radar, pie, radial, stacked and scatter charts are drawn to PNG and uploaded with Notion's file upload API, with a "Data" toggle holding the numbers as a table.
 - **Stays live.** To-dos act as checkboxes, radio buttons, selects and buttons. Callouts with an icon act as text inputs (✏️ text, ✉️ email, 📝 long text, 🎚️ slider, 📅 date). Table cells can be edited. The renderer polls those blocks, updates `$state` and form values, and rewrites only the blocks that depend on them.
 - **Stays under Notion's rate limit.** One write queue for the page, at most 3 requests per second, with `Retry-After` handling. Text that grows over 20 chunks gets written once or twice, not 20 times. Each OpenUI element keeps the same Notion block id for its whole life.
+- **Edits patch the page in place.** In edit mode the model answers a follow-up with only the statements it changed. The renderer merges them into the current program with lang-core's `mergeStatements` and rewrites only the blocks that changed; everything else keeps its block and id.
 - **Same prompt as the web.** It uses the 82 components of the standard `openuiLibrary` with the same prop schemas, so a backend's system prompt works unchanged. Every language feature (state, bindings, forms, validation, actions, `Query`, `Mutation`) comes from `createRendererRuntime` in `@openuidev/lang-core`.
 
-| Streaming | Ticking to-dos | Slider | Validation | Submitted |
+| Streaming | Ticking to-dos | Slider | Validation | Patched in place after submit |
 | --- | --- | --- | --- | --- |
-| ![](docs/screenshots/02-streaming-chart.png) | ![](docs/screenshots/04-ticked.png) | ![](docs/screenshots/05-slider.png) | ![](docs/screenshots/06-validation.png) | ![](docs/screenshots/07-submitted.png) |
+| ![](docs/screenshots/02-streaming-chart.png) | ![](docs/screenshots/04-ticked.png) | ![](docs/screenshots/05-slider.png) | ![](docs/screenshots/06-validation.png) | ![](docs/screenshots/07-patched-top.png) ![](docs/screenshots/07-patched-form.png) |
 
 Full pages: [the demo](docs/screenshots/03-done-full.png), [all 82 components](docs/screenshots/08-all-components.png), [a real model answer](docs/screenshots/09-live-model-answer.png).
 
 ## Install
 
-Needs Node 20 or newer.
+Needs Node 20.12 or newer (the CLI reads `.env` with `process.loadEnvFile`).
 
 ```bash
 git clone https://github.com/Sarcastic-Soul/openui-notion.git
@@ -47,13 +50,13 @@ These steps need your Notion account, so you do them yourself. The tool never as
 
 1. **Create an internal integration.** Go to <https://www.notion.so/profile/integrations>, click **New integration**, pick your workspace, keep the type **Internal**, and save. Under **Capabilities**, keep **Read content**, **Update content** and **Insert content** turned on. Copy the **Internal Integration Secret**.
 2. **Share a page with it.** Open the Notion page you want answers in, click the **•••** menu at the top right, choose **Connections** (or **Add connections**), and pick your integration.
-3. **Put the token in an env file.** In the folder you run the command from, create a file named `.env`:
+3. **Put the token in an env file.** In the folder you run the command from, copy `.env.example` to `.env` and fill in the token:
 
    ```bash
    NOTION_TOKEN=paste-the-secret-here
    ```
 
-   `.env` files are in `.gitignore`. You can also point to another file with `--env-file`.
+   `.env` files are in `.gitignore`. A `NOTION_TOKEN` already set in the environment works too, and `--env-file` points to another file.
 4. **Run the one-command live test** (no model, so no other key needed). Copy the page link from Notion (**•••** → **Copy link**):
 
    ```bash
@@ -62,11 +65,13 @@ These steps need your Notion account, so you do them yourself. The tool never as
 
    A sub-page called "launch-plan" appears under your page and fills in over about 10 seconds. Leave the command running and tick a to-do, type a number into the budget slider callout, or fill in the form and tick "Join the beta". The page updates within a few seconds. Press Ctrl+C to stop.
 
-To ask a model instead of replaying a saved answer, also add `THESYS_API_KEY=...` (an [OpenUI Gateway](https://www.thesys.dev) key) to the same `.env`:
+To ask a model instead of replaying a saved answer, also set `THESYS_API_KEY` (an OpenUI Gateway key from <https://www.thesys.dev>) in the same `.env` or the environment:
 
 ```bash
-openui-notion --page <page link> --prompt "A weekly team standup page with action items and a chart of tickets closed"
+openui-notion --page <page link> --prompt "A weekly team standup page with action items and a chart of tickets closed" --follow-ups
 ```
+
+With `--follow-ups`, ticking a button that sends a message (`@ToAssistant`) asks the model again in edit mode, and its patch updates the same page in place.
 
 ## Usage
 
@@ -83,13 +88,15 @@ Useful options (all of them: `openui-notion --help`):
 | `--append` | Render into the page itself, after what it holds. Default: a new sub-page. |
 | `--save <file>` | Save the model's answer as a `.oui` file for replay. |
 | `--tools <module>` | A JS module whose exported async functions are the tools for `Query()` and `Mutation()`. See `examples/tools.mjs`. |
-| `--follow-ups` | With `--prompt`: a ticked `@ToAssistant` button asks the model again and the new answer streams in below a divider. |
+| `--follow-ups` | With `--prompt`: a ticked `@ToAssistant` button asks the model again in edit mode; the patch is merged into the page in place. Add `--new-turns` to write each answer below the last instead. |
+| `--patch <file>` | With `--replay`: answer the first `@ToAssistant` click with a saved patch, for example `--replay launch-plan --patch launch-plan.patch`. |
+| `--notion-version <v>` | The `Notion-Version` header. Default `2026-03-11`, the first version where appending takes `position`; older versions get the flat `after` id instead. |
 | `--poll <ms>` | How often editable blocks are read back (default 2500). |
 | `--rps <n>` | Requests per second (default 3). |
 | `--charts text` | Unicode bar charts in a code block instead of uploaded images. |
-| `--no-watch` | Exit when the stream ends. |
+| `--no-watch` | Exit when the stream ends. With `--mock` the mock and its preview stop too, so leave it off to look at the page. |
 
-Bundled examples (use the name with `--replay`): `launch-plan`, `all-components`, `team-dashboard` (needs `--tools examples/tools.mjs`), `live-standup` (a real model answer saved with `--save`).
+Bundled examples (use the name with `--replay`): `launch-plan` (and its patch `launch-plan.patch`), `all-components`, `team-dashboard` (needs `--tools examples/tools.mjs`), `live-standup` (a real model answer saved with `--save`).
 
 ### As a library
 
@@ -108,18 +115,24 @@ const renderer = new NotionRenderer({
 await renderer.stream(replayChunks(program));
 await renderer.idle();   // every write has reached Notion
 renderer.watch(2500);    // poll for the user's edits
+
+// A follow-up in edit mode: merge the model's patch and update the page in place
+await renderer.streamPatch(patchChunks);   // or renderer.applyPatch(patchText)
+console.log(renderer.program);              // the merged program, to send with the next request
 ```
 
-`systemPrompt()` returns the same prompt `openuiLibrary.prompt()` gives, for your model call.
+`systemPrompt()` returns the same prompt `openuiLibrary.prompt()` gives, for your model call; `systemPrompt({ editMode: true })` adds the edit-mode section.
 
 ## How it maps to Notion
 
 Notion has no buttons, inputs or sliders, so interactive components use blocks a person can change in Notion:
 
 - **To-dos** are choices and buttons. A button is a to-do labelled "↵ tick to run": tick it, the action runs, and the renderer unticks it again. A link button (`@OpenUrl`) has a real link on its label.
-- **Callouts with an icon** are text inputs. Type into the callout; the placeholder is gray italic text that the renderer ignores.
+- **Callouts with an icon** are text inputs. Type into the callout. Notion has no placeholders, so the placeholder is written as gray italic text; the renderer drops it from what it reads, also when you type right before or after it instead of replacing it.
 - **Date pickers** are callouts where you type `@` and pick a date (a Notion date mention).
 - **Editable tables** are Notion tables: edit a cell, then tick "Save changes".
+
+Notion draws a ticked to-do struck through and gray. For checkboxes and buttons that reads naturally; for a selected radio, select or chip option it means "selected", not "done".
 
 ### Every component
 
@@ -192,7 +205,10 @@ Notion has no buttons, inputs or sliders, so interactive components use blocks a
 
 ## Conformance
 
-The OpenUI 1.0 conformance fixtures (`spec/fixtures/1.0` from the OpenUI repo, copied into `test/fixtures/openui-1.0`) run through this renderer: each program is rendered into a page of the mock Notion API by `NotionRenderer`, and the tree, errors and state are compared with `expected.json`. The interaction cases are replayed the Notion way: a click is a person ticking the button's to-do, typing is a person editing the input's callout, and the renderer picks both up by polling.
+The OpenUI 1.0 conformance fixtures (`spec/fixtures/1.0` from the OpenUI repo, copied into `test/fixtures/openui-1.0`) run through this renderer.
+
+- **Program cases:** each program is rendered into a page of the mock Notion API by `NotionRenderer` (no Notion write may fail), then the runtime's output after that render (tree, errors, state) is compared with `expected.json`. These compare lang-core's results, not the Notion blocks. Editing cases go through the product's edit flow: render `input.oui`, then `renderer.applyPatch(patch.oui)`.
+- **Interaction cases:** these are compared from Notion. A click is a person ticking the button's to-do, typing is a person editing the input's callout, the renderer picks both up by polling, and the host events and final state are compared.
 
 | Area | Cases | Passing |
 | --- | --- | --- |
@@ -200,7 +216,7 @@ The OpenUI 1.0 conformance fixtures (`spec/fixtures/1.0` from the OpenUI repo, c
 | Interaction cases (`interactions.json`) | 12 | 12 |
 | **Total** | **71** | **71** |
 
-The latest run is written to `reports/conformance.json` by `npm run test:conformance`.
+Each run writes its results to `reports/conformance.json` (not tracked in git).
 
 ## Testing without Notion
 
@@ -212,19 +228,23 @@ openui-notion --mock --replay launch-plan      # mock + preview + stream, in one
 npm run demo                                   # scripted demo for screen recording (see below)
 ```
 
-`npm run demo` starts the mock on port 5304, waits 8 seconds for you to open <http://127.0.0.1:5304/preview/>, streams the launch plan in, then makes a person's edits one at a time (ticks, slider, an empty submit, then a filled one). After the submit, a fixed reply streams in below a divider, the way `--follow-ups` adds a model's next answer.
+`npm run demo` starts the mock on port 5304 (`--port` or `PORT` to change it), waits 8 seconds for you to open <http://127.0.0.1:5304/preview/>, streams the launch plan in, then makes a person's edits one at a time (ticks, slider, an empty submit, then a filled one). After the submit, the saved patch `examples/launch-plan.patch.oui` is merged in, the way `--follow-ups` applies a model's edit: the intro callout and one to-do are rewritten in place and the form is replaced by one line, while every other block stays as it was.
+
+The same without the script: `openui-notion --mock --replay launch-plan --patch launch-plan.patch`, then fill in the form in the preview and tick "Join the beta".
 
 ### Tests
 
 ```bash
 npm run typecheck
-npm test               # 109 tests: unit, conformance, end to end against the mock
-npm run screenshots    # Playwright with system Chrome: docs/screenshots/*.png and docs/demo.gif
+npm test               # 118 tests: unit, conformance, end to end against the mock
+npm run screenshots    # docs/screenshots/*.png and docs/demo.gif (needs ffmpeg)
 ```
 
+`npm run screenshots` uses Playwright's Chromium (`npx playwright install chromium` once), or any Chrome you point to: `CHROME_PATH=/usr/bin/google-chrome npm run screenshots`. `PORT` sets the port (default 5304).
+
 - **Unit:** rich text limits, markdown to blocks, the rate limiter (pacing, `Retry-After`, retries), charts, the vendored library (its spec, JSON schema and prompt equal `openuiLibrary`'s).
-- **Block sync:** order, in-place updates, coalescing, inserts in the middle, type and table-width changes, 230 blocks over several requests, blocks deleted by the user.
-- **End to end:** the demo streamed at the real limit (no 429s, peak ≤3/s, same page as a one-shot write), recovery from 429s, chart upload, all 82 components without a Notion error, and the live loop: ticks, two ticks in one poll, slider, required fields, form submit with `formState`, `@OpenUrl`, edited table cells, and a `Query` that reruns when a ticked option changes its input.
+- **Block sync:** order, in-place updates, coalescing, inserts in the middle, type and table-width changes, 230 blocks over several requests, blocks deleted by the user, append results that don't match the request (fails loudly), and `Notion-Version` handling (`position` from 2026-03-11, `after` before).
+- **End to end:** the demo streamed at the real limit (no 429s, peak ≤3/s, same page as a one-shot write), recovery from 429s, chart upload, all 82 components without a Notion error, and the live loop: ticks, two ticks in one poll, slider, required fields, form submit with `formState`, `@OpenUrl`, edited table cells, a `Query` that reruns when a ticked option changes its input, placeholders a person types next to, and edit-mode patches (only changed blocks rewritten, state kept).
 
 ## Limits
 
@@ -233,6 +253,8 @@ npm run screenshots    # Playwright with system Chrome: docs/screenshots/*.png a
 - **Tables can't change width.** A table that gains a column is written again.
 - **Deleted blocks come back.** If you delete one of the renderer's blocks in Notion, it is written again at the next update of that element.
 - **Passwords aren't hidden.** Notion has no password field.
+- **Selected options look done.** Notion strikes through every ticked to-do, including a selected radio or select option.
+- **Patches apply when complete.** An edit-mode patch is merged once it has finished streaming, as the spec asks; a half-written patch could drop statements its unfinished `root` doesn't reach yet.
 - **Images need public URLs.** Image components use external URLs; only charts are uploaded.
 
 ## Project layout

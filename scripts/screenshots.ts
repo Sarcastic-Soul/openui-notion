@@ -1,7 +1,9 @@
 /// <reference lib="dom" />
-// npm run screenshots: drives the preview with Playwright (system Chrome) and saves
+// npm run screenshots: drives the preview with Playwright and saves
 // docs/screenshots/*.png and docs/demo.gif: the answer streaming in, then a person's edits
 // made in the preview page (ticks, typing, a date), each read back by the renderer.
+//
+//   PORT=5304 CHROME_PATH=/usr/bin/google-chrome npm run screenshots   (both optional)
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +19,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const log = (s: string) => console.log(`[screenshots] ${s}`);
 
 const s = await startScenario({ port: Number(process.env.PORT ?? 5304), chunk: 24, delay: 40, poll: 700, log });
-const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+// Playwright's own Chromium (`npx playwright install chromium`), or any Chrome via CHROME_PATH
+const browser = await chromium.launch(
+  process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, args: ["--no-sandbox"] } : {},
+);
 try {
   const context = await browser.newContext({ viewport: { width: 1100, height: 820 }, recordVideo: { dir: SCRATCH, size: { width: 1100, height: 820 } } });
   const page = await context.newPage();
@@ -59,15 +64,19 @@ try {
   // 5. Filling it in and submitting: the event goes to the host
   await typeInto(page, "Your name", "Ada Lovelace");
   await typeInto(page, "you@example.com", "ada@example.com");
-  await page.locator("input.datepick").first().fill("2027-01-04");
-  await page.locator("input.datepick").first().dispatchEvent("change");
+  // The calendar is the browser's own popup; set the value it would give
+  await page.locator("input.datepick").first().evaluate((el: HTMLInputElement) => {
+    el.value = "2027-01-04";
+    el.dispatchEvent(new Event("change"));
+  });
   await sleep(2000);
   await todo("Join the beta").click();
   await waitFor(() => s.events.length > 0, 10_000);
   await s.replied();
-  await waitText(page, "on the beta list");
+  await waitText(page, "Signed up.");
   await sleep(800);
-  await shotOf(page, ".callout", "Ada Lovelace", "07-submitted.png", 600, -60);
+  await shotOf(page, ".callout", "on the beta list", "07-patched-top.png", 300, -20);
+  await shotOf(page, ".block", "Signed up.", "07-patched-form.png", 260, -200);
   log(`event sent to the host: ${JSON.stringify(s.events[0])}`);
   await sleep(800);
 

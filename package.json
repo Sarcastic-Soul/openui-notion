@@ -41,7 +41,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
   },
   "scripts": {
     "vendor": "tsx scripts/vendor-library.ts",

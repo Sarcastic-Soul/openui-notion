@@ -69,7 +69,10 @@ td[contenteditable="true"]:focus { outline: 2px solid rgba(35,131,226,.5); outli
 [contenteditable="true"] { outline: none; cursor: text; }
 .callout.editable { box-shadow: inset 0 0 0 1px rgba(55,53,47,.09); }
 .callout.editable:focus-within { box-shadow: inset 0 0 0 2px rgba(35,131,226,.45); }
-.datepick { font: inherit; border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 0; }
+.datepick { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; pointer-events: none; }
+.date-trigger { cursor: pointer; border-radius: 4px; }
+.date-trigger:hover { background: rgba(55, 53, 47, 0.08); }
+.date-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mention-date { color: var(--muted); }
 .mention-date::before { content: "@"; }
 code.inline { font-family: var(--mono); font-size: 85%; background: rgba(135,131,120,.15); color: #eb5757; border-radius: 4px; padding: 0.2em 0.4em; }

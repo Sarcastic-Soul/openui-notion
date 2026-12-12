@@ -207,6 +207,20 @@ function callout(b, c) {
     input.className = "datepick";
     input.setAttribute("aria-label", "Pick a date");
     input.onchange = () => input.value && edit({ blockId: b.id, date: { start: input.value } });
+    // Like Notion: click the date (or the "@" hint) to open a calendar; no visible form field
+    content.classList.add("date-trigger");
+    content.tabIndex = 0;
+    content.setAttribute("role", "button");
+    content.title = "Pick a date";
+    const open = () => (input.showPicker ? input.showPicker() : input.focus());
+    content.onclick = open;
+    content.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      }
+    };
+    body.style.position = "relative";
     body.append(content, input);
   } else {
     const content = el("div", "", rich(c.rich_text));

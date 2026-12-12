@@ -14,7 +14,7 @@ const { values: a } = parseArgs({
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const say = (s: string) => console.log(`[demo] ${s}`);
 
-const s = await startScenario({ port: Number(a.port ?? 5304), file: a.file, log: say });
+const s = await startScenario({ port: Number(a.port ?? process.env.PORT ?? 5304), file: a.file, log: say });
 say(`Open ${s.preview} now.`);
 await sleep(Number(a.wait ?? 8) * 1000);
 say("Streaming the answer into the page…");
