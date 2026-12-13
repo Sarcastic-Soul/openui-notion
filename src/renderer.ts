@@ -33,6 +33,12 @@ export interface NotionRendererOptions {
   /** Restored state (`$`-keys are bindings, other keys forms). */
   initialState?: Record<string, unknown>;
   render?: Partial<RenderOptions>;
+  /**
+   * How long typed text must stay the same before it is taken (ms, default 1500): read the same
+   * on two polls this far apart, so a poll that lands mid-word never commits half-typed text.
+   * Ticks and picked dates are taken at once. 0 takes text on the first read.
+   */
+  inputSettleMs?: number;
   onAction?(event: ActionEvent): void;
   onError?(errors: OpenUIError[]): void;
   onStateUpdate?(state: Record<string, unknown>): void;
@@ -96,6 +102,7 @@ export class NotionRenderer {
       api: options.api,
       rootId: options.pageId,
       afterId: options.afterId,
+      settleMs: options.inputSettleMs,
       onError: (e, ctx) => (options.onWriteError ? options.onWriteError(e, ctx) : console.error(`[openui-notion] ${ctx}:`, e)),
     });
     this.runtime = createRendererRuntime({

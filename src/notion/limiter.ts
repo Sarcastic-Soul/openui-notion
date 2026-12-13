@@ -1,5 +1,7 @@
 // One gate for every Notion request: requests start at most `rps` per second, one after the
-// other, and a 429 (or 529) waits for Retry-After and tries again. Plugged into
+// other (one in flight at a time, in call order, so requests made from the background, such as
+// chart uploads, take turns with the page writes instead of bunching up), and a 429 (or 529)
+// waits for Retry-After and tries again. Plugged into
 // @notionhq/client as its `fetch`, so pagination and file uploads are paced too.
 
 export interface LimiterStats {
@@ -38,8 +40,18 @@ export function rateLimitedFetch(options: LimitedFetchOptions = {}): LimitedFetc
       const start = Math.max(now, nextStart);
       nextStart = start + gap + delayAfter;
       if (start > now) await sleep(start - now);
+      // Started later than planned (a busy event loop): the next one keeps its distance from now
+      nextStart = Math.max(nextStart, Date.now() + gap + delayAfter);
     });
     chain = mine.catch(() => {});
+    return mine;
+  };
+
+  /** One request in flight at a time, in call order: until its response (headers) arrives. */
+  let lane: Promise<unknown> = Promise.resolve();
+  const inLane = <T>(run: () => Promise<T>): Promise<T> => {
+    const mine = lane.then(run);
+    lane = mine.catch(() => {});
     return mine;
   };
 
@@ -47,9 +59,11 @@ export function rateLimitedFetch(options: LimitedFetchOptions = {}): LimitedFetc
     const method = (init?.method ?? "GET").toUpperCase();
     const idempotent = method === "GET" || method === "DELETE";
     for (let attempt = 0; ; attempt++) {
-      await slot();
-      stats.requests++;
-      const res = await base(input, init);
+      const res = await inLane(async () => {
+        await slot();
+        stats.requests++;
+        return base(input, init);
+      });
       const transient = (res.status >= 500 && res.status !== 501 && idempotent) || res.status === 529;
       if ((res.status !== 429 && !transient) || attempt >= maxRetries) return res;
       let waitMs: number;

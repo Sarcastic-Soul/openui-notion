@@ -157,6 +157,9 @@ afterAll(async () => {
   );
 });
 
+/** Typed text settles quickly here: each typing step is a whole value, typed at once. */
+const SETTLE_MS = 20;
+
 async function renderCase(id: string, program: string | string[], extra: { toolProvider?: Dict; onAction?: (e: ActionEvent) => void } = {}) {
   const page = await notion.api.createPage(notion.root, id);
   let errors: OpenUIError[] = [];
@@ -167,6 +170,7 @@ async function renderCase(id: string, program: string | string[], extra: { toolP
     library,
     toolProvider: extra.toolProvider as never,
     onAction: extra.onAction,
+    inputSettleMs: SETTLE_MS,
     onError: (e) => (errors = e),
     onWriteError: (e, ctx) => writeErrors.push(`${ctx}: ${(e as Error).message}`),
   });
@@ -297,6 +301,11 @@ async function runInteractions(id: string, program: string, { interactions: step
       if ("type" in s) notion.mock.userEdit({ blockId, text: typed });
       else notion.mock.userEdit({ blockId, checked: true });
       await r.renderer.pollOnce();
+      // Typed text is taken once it reads the same on a later poll: the person stopped typing
+      if ("type" in s) {
+        await sleep(SETTLE_MS + 5);
+        await r.renderer.pollOnce();
+      }
       await settle(r.renderer);
     }
     const want: Dict[] = expected.events ?? [];

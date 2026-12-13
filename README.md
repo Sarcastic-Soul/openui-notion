@@ -11,8 +11,8 @@ The GIF shows the local preview of the mock Notion API (see [Testing without Not
 ## What it does
 
 - **Streams native blocks.** Headings, text, callouts, toggles, to-dos, tables, column layouts, code, dividers, images, bookmarks and charts. Blocks show up in order while the answer is still coming in.
-- **Charts are images.** Bar, line, area, radar, pie, radial, stacked and scatter charts are drawn to PNG and uploaded with Notion's file upload API, with a "Data" toggle holding the numbers as a table.
-- **Stays live.** To-dos act as checkboxes, radio buttons, selects and buttons. Callouts with an icon act as text inputs (✏️ text, ✉️ email, 📝 long text, 🎚️ slider, 📅 date). Table cells can be edited. The renderer polls those blocks, updates `$state` and form values, and rewrites only the blocks that depend on them.
+- **Charts are images.** Bar, line, area, radar, pie, radial, stacked and scatter charts are drawn to PNG and uploaded with Notion's file upload API, with a "Data" toggle holding the numbers as a table. The upload runs in the background: the blocks after a chart keep streaming in, and the image is put in its place when the upload is done.
+- **Stays live.** To-dos act as checkboxes, radio buttons, selects and buttons. Callouts with an icon act as text inputs (✏️ text, ✉️ email, 📝 long text, 🎚️ slider, 📅 date). Table cells can be edited. The renderer polls those blocks, updates `$state` and form values, and rewrites only the blocks that depend on them. Ticks count at once; typed text counts once it has stopped changing (see below).
 - **Stays under Notion's rate limit.** One write queue for the page, at most 3 requests per second, with `Retry-After` handling. Text that grows over 20 chunks gets written once or twice, not 20 times. Each OpenUI element keeps the same Notion block id for its whole life.
 - **No rebuilds while streaming.** The statement still being written is held back until it is complete, and row layouts wait for their children, so a block is never written as one type and then replaced by another (a paragraph that turns into a heading, a single item that becomes a column). Streaming `all-components` went from 107 requests with 4 rebuilds to 65 requests with none.
 - **Edits patch the page in place.** In edit mode the model answers a follow-up with only the statements it changed. The renderer merges them into the current program with lang-core's `mergeStatements` and rewrites only the blocks that changed; everything else keeps its block and id.
@@ -93,6 +93,7 @@ Useful options (all of them: `openui-notion --help`):
 | `--patch <file>` | With `--replay`: answer the first `@ToAssistant` click with a saved patch, for example `--replay launch-plan --patch launch-plan.patch`. |
 | `--notion-version <v>` | The `Notion-Version` header. Default `2026-03-11`, the first version where appending takes `position`; older versions get the flat `after` id instead. |
 | `--poll <ms>` | How often editable blocks are read back (default 2500). |
+| `--settle <ms>` | How long typed text must stay the same before it counts (default 1500). Ticks count at once. |
 | `--rps <n>` | Requests per second (default 3). |
 | `--charts text` | Unicode bar charts in a code block instead of uploaded images. |
 | `--no-watch` | Exit when the stream ends. With `--mock` the mock and its preview stop too, so leave it off to look at the page. |
@@ -130,6 +131,7 @@ Notion has no buttons, inputs or sliders, so interactive components use blocks a
 
 - **To-dos** are choices and buttons. A button is a to-do labelled "↵ tick to run": tick it, the action runs, and the renderer unticks it again. A link button (`@OpenUrl`) has a real link on its label.
 - **Callouts with an icon** are text inputs. Type into the callout. Notion has no placeholders, so the placeholder is written as gray italic text; the renderer drops it from what it reads, also when you type before, after or in the middle of it instead of replacing it.
+- **Typed text is taken once it settles.** Notion doesn't say when someone has finished typing, and a poll can land mid-word (`ada@e`, the `7` of `75`). So a changed input or table cell counts only when it reads the same on two polls at least 1.5 seconds apart (`--settle`). Until then the renderer doesn't touch that block, so your next keystrokes land where you expect. Ticking any to-do counts as done typing: text typed just before the tick is taken right away, so "fill in the form, tick Submit" works in one go.
 - **Date pickers** are callouts where you type `@` and pick a date (a Notion date mention).
 - **Editable tables** are Notion tables: edit a cell, then tick "Save changes".
 
@@ -237,7 +239,7 @@ The same without the script: `openui-notion --mock --replay launch-plan --patch 
 
 ```bash
 npm run typecheck
-npm test               # 123 tests: unit, conformance, end to end against the mock
+npm test               # 129 tests: unit, conformance, end to end against the mock
 npm run screenshots    # docs/screenshots/*.png and docs/demo.gif (needs ffmpeg)
 ```
 
@@ -245,7 +247,7 @@ npm run screenshots    # docs/screenshots/*.png and docs/demo.gif (needs ffmpeg)
 
 - **Unit:** rich text limits, markdown to blocks, the rate limiter (pacing, `Retry-After`, retries), charts, the vendored library (its spec, JSON schema and prompt equal `openuiLibrary`'s).
 - **Block sync:** order, in-place updates, coalescing, inserts in the middle, type and table-width changes, 230 blocks over several requests, blocks deleted by the user, append results that don't match the request (the parent is read again and ids matched; blocks that weren't created are written again), and `Notion-Version` handling (`position` from 2026-03-11, `after` before).
-- **End to end:** the demo streamed at the real limit (no 429s, peak ≤3/s, same page as a one-shot write), recovery from 429s, chart upload, all 82 components without a Notion error, and the live loop: ticks, two ticks in one poll, slider, required fields, form submit with `formState`, `@OpenUrl`, edited table cells, a `Query` that reruns when a ticked option changes its input, placeholders a person types next to, edit-mode patches (only changed blocks rewritten, state kept, "Updating…" hint while streaming), and a chart whose data changed (uploaded again, same image block updated).
+- **End to end:** the demo streamed at the real limit (no 429s, peak ≤3/s, same page as a one-shot write), recovery from 429s, chart upload, all 82 components without a Notion error, and the live loop: ticks, two ticks in one poll, slider, required fields, form submit with `formState`, `@OpenUrl`, edited table cells, a `Query` that reruns when a ticked option changes its input, placeholders a person types next to, edit-mode patches (only changed blocks rewritten, state kept, "Updating…" hint while streaming), a chart whose data changed (uploaded again, same image block updated), slow chart uploads (later blocks keep coming, the image lands in its place, also inside a column), and polls that land mid-typing (half an email address or slider value is not taken and the block isn't rewritten under the cursor; a tick takes typed text at once).
 
 ## Limits
 

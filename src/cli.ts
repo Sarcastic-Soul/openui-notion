@@ -40,6 +40,8 @@ Notion
   --rps <n>             Requests per second (default 3, Notion's limit)
   --no-watch            Exit when the stream ends (default: keep watching for edits)
   --poll <ms>           How often to read back editable blocks (default 2500)
+  --settle <ms>         How long typed text must stay unchanged before it is taken
+                        (default 1500); ticks are taken at once
   --charts <mode>       image (PNG via file upload, default) or text (Unicode bars)
   --no-chart-data       No "Data" table under chart images
   --tools <module>      JS module whose exports are the tools for Query()/Mutation()
@@ -77,6 +79,7 @@ async function main() {
       rps: { type: "string" },
       "no-watch": { type: "boolean" },
       poll: { type: "string" },
+      settle: { type: "string" },
       charts: { type: "string" },
       "no-chart-data": { type: "boolean" },
       tools: { type: "string" },
@@ -156,6 +159,7 @@ async function main() {
       afterId,
       toolProvider,
       render: { charts: a.charts === "text" ? "text" : "image", chartData: !a["no-chart-data"] },
+      inputSettleMs: a.settle === undefined ? undefined : Number(a.settle),
       onAction,
       onError: (errors) => errors.forEach((e) => log(`OpenUI ${e.code}${e.statementId ? ` in ${e.statementId}` : ""}: ${e.message}`)),
       onWriteError: (e, ctx) => log(`Notion write failed (${ctx}): ${(e as Error)?.message ?? e}`),

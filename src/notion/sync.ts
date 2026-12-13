@@ -9,8 +9,10 @@
 //   - A block whose content changed is updated in place. Its Notion id never changes.
 //   - A block whose type changed (or a table whose width changed) is replaced.
 //   - Ids of blocks created inline are looked up only when something needs them.
+//   - A chart is uploaded in the background. The blocks after it are written meanwhile; the
+//     image is inserted in its place (after its previous sibling) once the upload is done.
 //   - `poll()` reads back blocks the user can change (to-dos, inputs, dates, table cells)
-//     and hands the changes to their controls.
+//     and hands the changes to their controls. Typed text is taken only once it has settled.
 import type { NotionApi, NotionBlock, Position } from "./api.js";
 import { findDateMention, plainText } from "./rich-text.js";
 import { type BlockType, type Control, type Upload, type VBlock } from "../render/vblock.js";
@@ -29,9 +31,17 @@ interface Node {
   remote?: string;
   control?: Control;
   upload?: Upload;
-  /** Hash and file upload id of the image Notion shows. */
+  /** Hash and file upload id of the last finished upload. */
   uploaded?: { hash: string; id: string };
+  /** Hash of the upload in flight. */
+  uploading?: string;
+  /** Hash of the image Notion shows. */
+  shown?: string;
   queued?: boolean;
+  /** The user's edit, not settled yet: what was read and when it was first read. */
+  typing?: { seen: string; since: number };
+  /** An update held back while the user was typing in the block. */
+  deferred?: boolean;
 }
 
 type Op =
@@ -56,8 +66,16 @@ export interface BlockSyncOptions {
   rootId: string;
   /** Render after this existing block instead of at the start of an empty page. */
   afterId?: string | null;
+  /**
+   * How long typed text must stay the same before it is taken (ms, default 1500). A changed
+   * input is read on two polls at least this far apart before its control hears of it, so a
+   * poll that lands mid-word never commits half-typed text. 0 takes text on the first read.
+   */
+  settleMs?: number;
   onError?(error: unknown, context: string): void;
 }
+
+export const DEFAULT_SETTLE_MS = 1500;
 
 /** Fields Notion does not accept in an update for a block type. */
 const NOT_UPDATABLE: Partial<Record<BlockType, string[]>> = {
@@ -81,9 +99,13 @@ export class BlockSync {
   private running: Promise<void> | null = null;
   private idleWaiters: (() => void)[] = [];
   private byId = new Map<string, Node>();
+  /** Chart uploads running in the background. */
+  private uploads = 0;
+  private readonly settleMs: number;
 
   constructor(private readonly options: BlockSyncOptions) {
     this.root = { key: "", type: "page", data: {}, children: [], parent: null, id: options.rootId, state: "live" };
+    this.settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
   }
 
   // ─── Diff ───
@@ -168,22 +190,25 @@ export class BlockSync {
 
   // ─── Writer ───
 
-  /** Resolves when every queued operation has run. */
+  /** Resolves when every queued operation and chart upload has run. */
   idle(): Promise<void> {
-    if (!this.running && !this.queue.length) return Promise.resolve();
+    if (!this.running && !this.queue.length && !this.uploads) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
   get pending() {
-    return this.queue.length;
+    return this.queue.length + this.uploads;
   }
 
   private kick() {
-    if (this.running || !this.queue.length) return;
+    if (this.running) return;
+    if (!this.queue.length) {
+      if (!this.uploads) this.idleWaiters.splice(0).forEach((r) => r());
+      return;
+    }
     this.running = this.drain().finally(() => {
       this.running = null;
-      if (this.queue.length) this.kick();
-      else this.idleWaiters.splice(0).forEach((r) => r());
+      this.kick();
     });
   }
 
@@ -210,6 +235,8 @@ export class BlockSync {
       // Its parent is created later in the queue; it will bring this node with it
       return;
     }
+    // A chart whose image isn't uploaded yet is written when it is; the blocks after it don't wait
+    if (!this.ready(first)) return this.startUpload(first);
     const parentId = await this.idOf(parent);
     if (!parentId) return;
 
@@ -218,7 +245,7 @@ export class BlockSync {
     const start = siblings.indexOf(first);
     const batch: Node[] = [];
     for (let i = start; i < siblings.length && batch.length < MAX_BATCH; i++) {
-      if (siblings[i].state !== "pending") break;
+      if (siblings[i].state !== "pending" || !this.ready(siblings[i])) break;
       batch.push(siblings[i]);
     }
     const position = await this.positionFor(parent, start);
@@ -265,15 +292,17 @@ export class BlockSync {
     counter.n++;
     node.state = "live";
     node.queued = false;
-    const data = await this.contentOf(node);
+    const data = this.contentOf(node);
     node.remote = JSON.stringify(node.data);
+    node.shown = node.upload?.hash;
     const body: Record<string, any> = { object: "block", type: node.type, [node.type]: { ...data } };
     const live = node.children.filter((c) => c.state === "pending");
     if (live.length && depth < MAX_NESTING) {
       body[node.type].children = [];
       for (const [i, child] of live.entries()) {
-        // A table needs its rows, a column list its columns and their blocks, in the same request
-        if (i >= MAX_BATCH || depth + 1 + (LEVELS_NEEDED[child.type as BlockType] ?? 0) > MAX_NESTING) leftovers.push(child);
+        // A table needs its rows, a column list its columns and their blocks, in the same request.
+        // A chart still uploading follows on its own once it is uploaded
+        if (i >= MAX_BATCH || !this.ready(child) || depth + 1 + (LEVELS_NEEDED[child.type as BlockType] ?? 0) > MAX_NESTING) leftovers.push(child);
         else body[node.type].children.push(await this.serialize(child, depth + 1, leftovers, counter));
       }
       if (!body[node.type].children.length) delete body[node.type].children;
@@ -285,32 +314,80 @@ export class BlockSync {
     return body;
   }
 
-  /** The type-specific content, uploading a chart first when it is new or changed. */
-  private async contentOf(node: Node): Promise<Record<string, unknown>> {
+  /** The type-specific content; a chart's points to its uploaded image (see `ready`). */
+  private contentOf(node: Node): Record<string, unknown> {
     if (!node.upload) return node.data;
-    const up = node.upload;
-    if (node.uploaded?.hash !== up.hash) {
-      const bytes = await up.render();
-      const id = await this.options.api.upload(up.filename, up.contentType, bytes);
-      this.stats.uploads++;
-      node.uploaded = { hash: up.hash, id };
-    }
-    return { ...node.data, type: "file_upload", file_upload: { id: node.uploaded!.id }, caption: up.caption };
+    return { ...node.data, type: "file_upload", file_upload: { id: node.uploaded!.id }, caption: node.upload.caption };
+  }
+
+  /** Whether the block can be written now: it has no chart, or its chart image is uploaded. */
+  private ready(node: Node): boolean {
+    return !node.upload || node.uploaded?.hash === node.upload.hash;
+  }
+
+  /**
+   * Draws and uploads a chart in the background (through the same rate-limited client), so the
+   * write queue keeps going. When it is done, the block is created or updated.
+   */
+  private startUpload(node: Node) {
+    const up = node.upload!;
+    if (node.uploading === up.hash) return;
+    node.uploading = up.hash;
+    this.uploads++;
+    void (async () => {
+      try {
+        const bytes = await up.render();
+        const id = await this.options.api.upload(up.filename, up.contentType, bytes);
+        this.stats.uploads++;
+        if (node.uploading === up.hash) node.uploading = undefined;
+        // A newer chart replaced it in the meantime: that one's upload writes the block
+        if (node.upload?.hash !== up.hash) {
+          if (node.state !== "gone" && !this.ready(node)) this.startUpload(node);
+          return;
+        }
+        node.uploaded = { hash: up.hash, id };
+        if (node.state === "pending") this.queue.push({ kind: "create", node });
+        else this.enqueueUpdate(node);
+      } catch (error) {
+        if (node.uploading === up.hash) node.uploading = undefined;
+        // Not written: the next render of this element tries again
+        if (node.state === "pending") this.markGone(node);
+        this.options.onError?.(error, `upload ${node.type} ${node.key}`);
+      } finally {
+        this.uploads--;
+        this.kick();
+      }
+    })();
   }
 
   private async runUpdate(node: Node) {
     node.queued = false;
     if (node.state !== "live" || NOTHING_TO_UPDATE.has(node.type)) return;
-    const uploadStale = node.upload && node.uploaded?.hash !== node.upload.hash;
+    // Never write over a block (or table) the user is still typing in; it is written once settled
+    if (node.typing || node.parent?.typing) {
+      node.deferred = true;
+      return;
+    }
+    // A changed chart: Notion shows the old image until the new one is uploaded
+    if (!this.ready(node)) return this.startUpload(node);
+    const uploadStale = node.upload && node.shown !== node.upload.hash;
     if (!uploadStale && node.remote === JSON.stringify(node.data)) {
+      this.stats.coalesced++;
+      return;
+    }
+    // An input that already reads as its value, the way the person typed it: leave it alone, so
+    // a person who goes on typing doesn't have the block rewritten under the cursor
+    if (node.control?.kind === "text" && node.remote && typedAsWanted(JSON.parse(node.remote), node.data)) {
+      node.remote = JSON.stringify(node.data);
       this.stats.coalesced++;
       return;
     }
     const id = await this.idOf(node);
     if (!id) return;
-    const content = { ...(await this.contentOf(node)) };
+    const content = { ...this.contentOf(node) };
     for (const f of NOT_UPDATABLE[node.type as BlockType] ?? []) delete content[f];
     node.remote = JSON.stringify(node.data);
+    node.shown = node.upload?.hash;
     try {
       await this.options.api.update(id, { [node.type]: content });
     } catch (error) {
@@ -445,57 +522,108 @@ export class BlockSync {
       }
     };
     visit(this.root);
+    const read: { node: Node; b: NotionBlock }[] = [];
     for (const parent of parents) {
       const parentId = await this.idOf(parent);
       if (!parentId) continue;
       const blocks = await this.readChildren(parent, parentId);
       for (const b of blocks) {
         const node = this.byId.get(b.id);
-        if (node?.control && node.state === "live") this.observe(node, b);
+        if (node?.control && node.state === "live") read.push({ node, b });
       }
     }
+    const tableRows: { table: Node; rows: NotionBlock[] }[] = [];
     for (const table of tables) {
       const id = await this.idOf(table);
       if (!id) continue;
-      const rows = await this.readChildren(table, id);
-      this.observeTable(table, rows);
+      tableRows.push({ table, rows: await this.readChildren(table, id) });
+    }
+    // A tick is one atomic change and is taken at once. It also means the person stopped typing
+    // (they clicked elsewhere), so text read in the same poll is final: it is taken first, and a
+    // button pressed right after typing sees the typed values.
+    const isTick = ({ node }: { node: Node }) => node.control!.kind === "check" || node.control!.kind === "press";
+    const ticked = read.some((r) => isTick(r) && this.tickChanged(r.node, r.b));
+    let took = false;
+    for (const r of read) if (!isTick(r)) took = this.observe(r.node, r.b, ticked) || took;
+    for (const { table, rows } of tableRows) took = this.observeTable(table, rows, ticked) || took;
+    // Let the page render with the typed values first: a button's checks read the last render
+    if (ticked && took) await new Promise((r) => setTimeout(r, 0));
+    for (const r of read) if (isTick(r)) this.observe(r.node, r.b, ticked);
+  }
+
+  private tickChanged(node: Node, b: NotionBlock) {
+    const remote = node.remote ? JSON.parse(node.remote) : {};
+    return Boolean(b[b.type]?.checked) !== Boolean(remote.checked);
+  }
+
+  /**
+   * Whether a user's changed value can be taken. Notion has no "done typing" signal, and a poll
+   * can land mid-word ("ada@e", "7" of "75"), so a value is taken once it reads the same on two
+   * polls at least `settleMs` apart. Until then the block is left alone: updates to it wait.
+   * (`last_edited_time` can't tell: Notion rounds it to the minute.)
+   */
+  private settled(node: Node, seen: string, now: boolean): boolean {
+    const t = Date.now();
+    if (now || this.settleMs <= 0 || (node.typing?.seen === seen && t - node.typing.since >= this.settleMs)) {
+      this.doneTyping(node);
+      return true;
+    }
+    if (node.typing?.seen !== seen) node.typing = { seen, since: t };
+    return false;
+  }
+
+  /** The user's edit settled (or was undone): updates held back for it can be written. */
+  private doneTyping(node: Node) {
+    node.typing = undefined;
+    for (const n of [node, ...node.children]) {
+      if (!n.deferred) continue;
+      n.deferred = false;
+      this.enqueueUpdate(n);
     }
   }
 
-  /** Compares what Notion holds with what we wrote, and reports a user's change once. */
-  private observe(node: Node, b: NotionBlock) {
+  /** Compares what Notion holds with what we wrote, and reports a user's change once. Returns whether it did. */
+  private observe(node: Node, b: NotionBlock, now = false): boolean {
     const control = node.control!;
     const remote = node.remote ? JSON.parse(node.remote) : {};
     const content = b[b.type] ?? {};
     if (control.kind === "check" || control.kind === "press") {
       const checked = Boolean(content.checked);
-      if (checked === Boolean(remote.checked)) return;
+      if (checked === Boolean(remote.checked)) return false;
       node.remote = JSON.stringify({ ...remote, checked });
       if (control.kind === "check") control.onChange(checked);
       else if (checked) control.onPress();
       // A pressed button unticks itself: the next render still wants checked: false
       if (control.kind === "press") this.enqueueUpdate(node);
-      return;
+      return true;
     }
     if (control.kind === "text") {
-      const now = plainText(content.rich_text);
-      if (now === plainText(remote.rich_text)) return;
+      const typed = plainText(content.rich_text);
+      if (typed === plainText(remote.rich_text)) {
+        this.doneTyping(node);
+        return false;
+      }
+      if (!this.settled(node, typed, now)) return false;
       node.remote = JSON.stringify({ ...remote, rich_text: content.rich_text ?? [] });
-      control.onChange(control.placeholder ? withoutPlaceholder(content.rich_text, control.placeholder) : now);
-      return;
+      control.onChange(control.placeholder ? withoutPlaceholder(content.rich_text, control.placeholder) : typed);
+      return true;
     }
+    // A picked date mention is one atomic change, like a tick
     if (control.kind === "date") {
       const now = findDateMention(content.rich_text);
       const was = findDateMention(remote.rich_text);
-      if (JSON.stringify(now) === JSON.stringify(was)) return;
+      if (JSON.stringify(now) === JSON.stringify(was)) return false;
       node.remote = JSON.stringify({ ...remote, rich_text: content.rich_text ?? [] });
       control.onChange(now?.start ?? null, now?.end ?? null);
+      return true;
     }
+    return false;
   }
 
-  private observeTable(table: Node, rows: NotionBlock[]) {
-    if (table.control?.kind !== "table") return;
-    let changed = false;
+  /** Edited cells are typed text too: taken once they settle, or when "Save changes" is ticked. */
+  private observeTable(table: Node, rows: NotionBlock[], now = false): boolean {
+    if (table.control?.kind !== "table") return false;
+    const changed: { node: Node; remote: Record<string, unknown>; cells: unknown[][] }[] = [];
     const body: string[][] = [];
     rows.forEach((row, i) => {
       const node = this.byId.get(row.id) ?? table.children[i];
@@ -505,12 +633,16 @@ export class BlockSync {
       if (!node || node.state !== "live") return;
       const remote = node.remote ? JSON.parse(node.remote) : {};
       const was = ((remote.cells ?? []) as unknown[][]).map((c) => plainText(c));
-      if (JSON.stringify(was) !== JSON.stringify(cells.map((c) => plainText(c)))) {
-        node.remote = JSON.stringify({ ...remote, cells });
-        changed = true;
-      }
+      if (JSON.stringify(was) !== JSON.stringify(cells.map((c) => plainText(c)))) changed.push({ node, remote, cells });
     });
-    if (changed) table.control.onChange(body);
+    if (!changed.length) {
+      this.doneTyping(table);
+      return false;
+    }
+    if (!this.settled(table, JSON.stringify(body), now)) return false;
+    for (const { node, remote, cells } of changed) node.remote = JSON.stringify({ ...remote, cells });
+    table.control.onChange(body);
+    return true;
   }
 }
 
@@ -532,6 +664,22 @@ export function withoutPlaceholder(richText: unknown, placeholder: string): stri
   while (suf < placeholder.length - pre && typed[typed.length - 1 - suf] === placeholder[placeholder.length - 1 - suf]) suf++;
   if (pre + suf === placeholder.length && typed.length >= placeholder.length) typed = typed.slice(pre, typed.length - suf);
   return typed.trim() === "" ? "" : typed;
+}
+
+/**
+ * Whether the text a person typed (`remote`) already shows what the renderer wants (`data`): the
+ * same plain text and other fields, and no gray or italic runs on either side (a placeholder, or
+ * a slider's gauge, has to be written).
+ */
+function typedAsWanted(remote: Record<string, unknown>, data: Record<string, unknown>): boolean {
+  type Run = { annotations?: { italic?: boolean; color?: string } };
+  const plainLook = (rich: unknown) => (Array.isArray(rich) ? (rich as Run[]) : []).every((r) => !r.annotations?.italic && (r.annotations?.color ?? "default") === "default");
+  return (
+    plainText(remote.rich_text) === plainText(data.rich_text) &&
+    plainLook(remote.rich_text) &&
+    plainLook(data.rich_text) &&
+    sameJson({ ...remote, rich_text: null }, { ...data, rich_text: null })
+  );
 }
 
 /** Notion's answer for a block that was deleted (moved to the trash) in the meantime. */
