@@ -1,6 +1,6 @@
 # OpenUI for Notion
 
-**Demo video: coming soon.**
+**Demo video (1 min): https://youtu.be/oXWQEF2uRt8**
 
 A model's OpenUI Lang answer, written into a Notion page as real Notion blocks while it streams, and kept live: tick a to-do or type into an input in Notion and the page updates itself.
 
